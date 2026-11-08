@@ -10,6 +10,7 @@ from letter_writer.generation import (
     EXTRACTION_SYSTEM,
 )
 from letter_writer.letter_generation import generate_letter
+from letter_writer.clients.llm_errors import InsufficientCreditsError
 
 
 @pytest.mark.parametrize(
@@ -77,7 +78,7 @@ def test_generate_letter_fails_fast_on_billing_error(tmp_path):
     client.call.side_effect = RuntimeError(
         "Your credit balance is too low to access the Anthropic API"
     )
-    with pytest.raises(RuntimeError, match="Draft letter generation failed:"):
+    with pytest.raises(InsufficientCreditsError, match="credit balance is too low"):
         generate_letter(
             cv_text="CV body",
             examples=[],
@@ -88,6 +89,7 @@ def test_generate_letter_fails_fast_on_billing_error(tmp_path):
             style_instructions="Be concise.",
             max_retries=3,
         )
+    assert client.call.call_count == 1
     assert client.call.call_count == 1
 
 

@@ -112,7 +112,7 @@ def test_invalid_only_when_confident():
 
 
 def test_rag_score_replaces_sort_key_and_keeps_model_score():
-    def predict(state, questions):
+    def predict(state, questions, **kwargs):
         expected = 4.0 if "Acme" in state else 0.0
         return {
             "answers": {"similarity": {"score": expected, "confidence": 0.7}},
@@ -139,7 +139,7 @@ def test_rag_score_replaces_sort_key_and_keeps_model_score():
 
 
 def test_rag_failure_keeps_language_model_score():
-    def predict(state, questions):
+    def predict(state, questions, **kwargs):
         raise RuntimeError("weights missing")
 
     reranked = {"Acme": {"score": 6, "comment": "", "similarities": [], "differences": []}}
@@ -150,7 +150,7 @@ def test_rag_failure_keeps_language_model_score():
 
 
 def test_feedback_invalid_is_hidden_until_restored_and_skipped_on_rewrite():
-    def predict(state, questions):
+    def predict(state, questions, **kwargs):
         probability = 0.05 if "invented certificate" in state else 0.9
         return {
             "answers": {"grounded": {"noul": probability, "confidence": 0.92}},
