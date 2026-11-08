@@ -298,6 +298,9 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
       )}
       {status === "skipped" && opp.skip_reason && <div style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>Skipped: {opp.skip_reason}</div>}
       {opp.history_note && status === "proposed" && <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>{opp.history_note}</div>}
+      {opp.has_capture && (status === "proposed" || status === "skipped") && (
+        <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>Posting text included: approving queues it for drafting.</div>
+      )}
       {outcomeChips(opp.outcome).length > 0 && (
         <div style={{ marginTop: 6, fontSize: 13 }}>
           {outcomeChips(opp.outcome).map((c) => (

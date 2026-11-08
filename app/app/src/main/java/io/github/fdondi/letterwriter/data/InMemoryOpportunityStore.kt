@@ -44,6 +44,12 @@ class InMemoryOpportunityStore(
         plan.outcome
     }
 
+    override suspend fun approve(sub: String, id: String): CaptureOutcome = lock.withLock {
+        val plan = OpportunityRules.planApprove(sub, docs.value[id], id, now())
+        apply(plan)
+        plan.outcome
+    }
+
     override suspend fun transition(
         sub: String,
         id: String,

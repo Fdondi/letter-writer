@@ -44,6 +44,9 @@ interface OpportunityStore {
     /** Attaches posting [text] to job [id] and queues it for drafting ([OpportunityRules.planUpdate]). */
     suspend fun attachCapture(sub: String, id: String, text: String, via: String): CaptureOutcome
 
+    /** Approves a proposed or skipped job ([OpportunityRules.planApprove]); queues it when its text is already there. */
+    suspend fun approve(sub: String, id: String): CaptureOutcome
+
     /**
      * Moves a job from one of [from] to [to] and writes [fields] (plain values) with it.
      * Throws when the job has meanwhile moved to another state.
@@ -173,8 +176,7 @@ object OpportunityRules {
             if (current != OpportunityStatus.PROPOSED && current != OpportunityStatus.SKIPPED) {
                 return unchanged("This job is already in the pipeline.")
             }
-            val fields = mapOf("status" to OpportunityStatus.APPROVED.key, "skip_reason" to null, "updated_at" to now)
-            return CapturePlan(id, fields, merge = true, CaptureOutcome(id, OpportunityStatus.APPROVED, "Approved. Add the posting text under Job pipeline → Needs text."))
+            return approvePlan(existing, now)
         }
         check(current in RECAPTURABLE)
         val fields = linkedMapOf<String, Any?>(
@@ -199,6 +201,30 @@ object OpportunityRules {
         require(text.isNotBlank()) { "Paste the posting text first." }
         val capture = mapOf("text" to text.trim(), "html" to null, "captured_at" to now, "via" to via)
         return planUpdate(sub, existing, capture, "", emptyList(), now)
+    }
+
+    /**
+     * Approving a proposed or skipped job: `captured` (queued for drafting) when it already has its
+     * posting text, as when the alert's site gave it directly; else `approved`, waiting for the text.
+     */
+    fun planApprove(sub: String, existing: Opportunity?, id: String, now: Timestamp): CapturePlan {
+        if (existing == null) throw NoSuchElementException("Job $id no longer exists.")
+        if (existing.userId != sub) throw SecurityException("Opportunity $id belongs to a different user")
+        if (existing.status != OpportunityStatus.PROPOSED && existing.status != OpportunityStatus.SKIPPED) {
+            throw IllegalStateException("This job is now '${existing.statusText}', so it was not approved.")
+        }
+        return approvePlan(existing, now)
+    }
+
+    private fun approvePlan(existing: Opportunity, now: Timestamp): CapturePlan {
+        val id = existing.id
+        val (status, message) = if (existing.captureText.isNotBlank()) {
+            OpportunityStatus.CAPTURED to "Approved. The posting text is already here, so the desktop drafts it on its next run."
+        } else {
+            OpportunityStatus.APPROVED to "Approved. Add the posting text under Job pipeline → Needs text."
+        }
+        val fields = mapOf("status" to status.key, "skip_reason" to null, "updated_at" to now)
+        return CapturePlan(id, fields, merge = true, CaptureOutcome(id, status, message))
     }
 
     fun checkTransition(existing: Opportunity?, id: String, sub: String, from: Set<OpportunityStatus>, to: OpportunityStatus) {
@@ -256,6 +282,17 @@ class FirestoreOpportunityStore(private val db: () -> FirebaseFirestore) : Oppor
             val snap = tx.get(ref)
             val existing = if (snap.exists()) Opportunity(snap.id, FirestoreJson.toJsonObject(snap.data)) else null
             val plan = OpportunityRules.planAttach(sub, existing, id, text, via, Timestamp.now())
+            plan.fields?.let { tx.set(ref, it, SetOptions.merge()) }
+            plan.outcome
+        }.await()
+    }
+
+    override suspend fun approve(sub: String, id: String): CaptureOutcome {
+        val ref = collection().document(id)
+        return db().runTransaction { tx ->
+            val snap = tx.get(ref)
+            val existing = if (snap.exists()) Opportunity(snap.id, FirestoreJson.toJsonObject(snap.data)) else null
+            val plan = OpportunityRules.planApprove(sub, existing, id, Timestamp.now())
             plan.fields?.let { tx.set(ref, it, SetOptions.merge()) }
             plan.outcome
         }.await()

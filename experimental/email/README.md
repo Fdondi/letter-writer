@@ -32,6 +32,10 @@ learned so far about reading job alerts and application replies from Gmail, for 
 - **Python reads Gmail directly** (read-only OAuth), not a Claude agent through the connector: no
   agent tokens, and the HTML is available.
 - **A library of templates chosen by metadata** (sender, subject pattern) does the parsing.
+- **Posting text when the site gives it directly**: a template may set `JobProposal.text` (and
+  `html`) when the posting is in the mail or on a page that may be fetched. The job is stored as a
+  proposal with its capture (`via: "alert"`), and approving it (web, phone, API) queues it for
+  drafting instead of leaving it under "Needs text". No template sets it yet.
 - **Intelligence only where templates fall short**: a mail with job-offer keywords that matches no
   template, or a mail whose sender/subject says a template should match but it does not. **For now
   such mail is kept for manual review** (`review/`), to build an intuition for the shape of the

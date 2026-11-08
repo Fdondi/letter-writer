@@ -291,11 +291,11 @@ def draft_vendor(vendor: str, sess: headless.HeadlessSession, *, user_id: str, s
     text = state.draft_letter
     for i in range(rounds):
         if i > 0:
-            check_letter(session_id=key, vendor=v, letter=text, style_instructions=style, user_id=user_id)
+            check_letter(session_id=key, vendor=v, letter=text or "", style_instructions=style, user_id=user_id)
         state = advance_to_refinement(session_id=key, vendor=v, draft_override=text, style_instructions=style, user_id=user_id)
         text = state.final_letter
     if rounds > 0 and settings.final_feedback:
-        check_letter(session_id=key, vendor=v, letter=text, style_instructions=style, user_id=user_id)
+        check_letter(session_id=key, vendor=v, letter=text or "", style_instructions=style, user_id=user_id)
     if settings.final_feedback:
         comments_on: Optional[str] = "final_letter" if rounds > 0 else "draft_letter"
     else:

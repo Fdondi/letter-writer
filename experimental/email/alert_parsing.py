@@ -26,6 +26,10 @@ class JobProposal:
     title: str = ""
     company: str = ""
     location: str = ""
+    # The posting itself, when the site gives it directly (in the mail, or from a page that may be
+    # fetched). The job is then stored with its text, and approving it queues it for drafting.
+    text: str = ""
+    html: Optional[str] = None
 
 
 @dataclass

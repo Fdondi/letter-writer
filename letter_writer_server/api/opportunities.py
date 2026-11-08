@@ -58,6 +58,8 @@ class HarnessOpportunityStore:
     def set_status(self, *args, **kwargs):
         raise ops.TransitionError("Harness: jobs are read-only")
 
+    approve = set_status
+
     def set_fit_score(self, *args, **kwargs):
         raise ops.TransitionError("Harness: jobs are read-only")
 
@@ -175,8 +177,14 @@ def get_opportunity(opp_id: str, session: Session = Depends(get_session), store:
 
 @router.post("/{opp_id}/approve/")
 def approve(opp_id: str, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
-    opp = _transition(store, opp_id, _user_id(session), ops.APPROVED, [ops.PROPOSED, ops.SKIPPED], {"skip_reason": None})
-    return {"status": "ok", "opportunity": serialize(opp)}
+    """``captured`` (queued) when the job already has its posting text, else ``approved``."""
+    try:
+        opp, message = store.approve(opp_id, user_id=_user_id(session))
+    except (KeyError, ops.OwnershipError):
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    except ops.TransitionError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"status": "ok", "opportunity": serialize(opp), "message": message}
 
 
 @router.post("/{opp_id}/skip/")

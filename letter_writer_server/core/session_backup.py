@@ -219,7 +219,9 @@ def _infer_backup_stage(data: Dict[str, Any]) -> str:
 
 def summarize_session_backup(data: Dict[str, Any]) -> Dict[str, Any]:
     """Compact labels for backup list / confirm dialogs."""
-    vendors = data.get("vendors") if isinstance(data.get("vendors"), dict) else {}
+    vendors = data.get("vendors")
+    if not isinstance(vendors, dict):
+        vendors = {}
     return {
         "company_name": _company_display_name(data),
         "job_title": _job_title_display(data),

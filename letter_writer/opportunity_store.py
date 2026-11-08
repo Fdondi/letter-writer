@@ -291,6 +291,21 @@ def capture_payload(text: str, via: str, html: Optional[str] = None, at: Optiona
     return {"text": (text or "").strip()[:MAX_CAPTURE_TEXT_CHARS], "html": kept_html, "captured_at": at or _now(), "via": via}
 
 
+def has_capture_text(data: Dict[str, Any]) -> bool:
+    return bool(str((data.get("capture") or {}).get("text") or "").strip())
+
+
+# Approving a proposal: a job that already has its posting text (an alert whose site gave the text
+# directly) is queued for drafting; any other waits under "Needs text".
+APPROVED_MESSAGE = "Approved. Paste the posting text when you have it."
+QUEUED_MESSAGE = "Approved. The posting text is already here, so the desktop drafts it on its next run."
+
+
+def approve_target(data: Dict[str, Any]) -> Tuple[str, str]:
+    """(status, message) for approving ``data``."""
+    return (CAPTURED, QUEUED_MESSAGE) if has_capture_text(data) else (APPROVED, APPROVED_MESSAGE)
+
+
 class OpportunityStore:
     """All reads and writes of ``opportunities``. Status changes run in transactions."""
 
@@ -364,14 +379,23 @@ class OpportunityStore:
         source: Optional[str] = None,
         status: str = PROPOSED,
         extra: Optional[Dict[str, Any]] = None,
+        text: str = "",
+        html: Optional[str] = None,
+        via: str = "alert",
     ) -> Tuple[str, bool]:
         """Create a job in ``status`` (``proposed``; ``applied`` or ``skipped`` when the history says
         you already applied) with ``extra`` fields, or merge into the existing one with the same key
-        (fills empty fields, adds the alert id, never changes the status). Returns (id, created)."""
+        (fills empty fields, adds the alert id). Returns (id, created).
+
+        ``text`` is the posting itself, when the alert's site gave it directly; it is stored as the
+        capture, so approving the job queues it at once. Merging adds it only to a job without text
+        and that is still waiting for it (proposed, skipped or approved); an approved one is then
+        queued, the one status change a merge makes."""
         key = canonical_key(url)
         opp_id = document_id(user_id, key)
         ref = self._ref(opp_id)
         now = _now()
+        cap = capture_payload(text, via, html, now) if (text or "").strip() else None
 
         @firestore.transactional
         def run(tx) -> bool:
@@ -390,7 +414,7 @@ class OpportunityStore:
                         "status": status,
                         "skip_reason": None,
                         "alert_message_ids": [alert_message_id] if alert_message_id else [],
-                        "capture": None,
+                        "capture": cap,
                         "created_at": now,
                         "updated_at": now,
                         **(extra or {}),
@@ -405,6 +429,11 @@ class OpportunityStore:
                     update[field] = value.strip()
             if alert_message_id and alert_message_id not in (data.get("alert_message_ids") or []):
                 update["alert_message_ids"] = firestore.ArrayUnion([alert_message_id])
+            current = data.get("status") or ""
+            if cap and not has_capture_text(data) and current in (PROPOSED, SKIPPED, APPROVED):
+                update["capture"] = cap
+                if current == APPROVED:
+                    update["status"] = CAPTURED
             if update:
                 update["updated_at"] = now
                 tx.update(ref, update)
@@ -498,8 +527,9 @@ class OpportunityStore:
         if cap is None:
             if current not in (PROPOSED, SKIPPED):
                 return current, "This job is already in the pipeline."
-            tx.update(ref, {"status": APPROVED, "skip_reason": None, "updated_at": now})
-            return APPROVED, "Approved. Paste the posting text when you have it."
+            target, message = approve_target(data)
+            tx.update(ref, {"status": target, "skip_reason": None, "updated_at": now})
+            return target, message
         fields: Dict[str, Any] = {"status": CAPTURED, "capture": cap, "skip_reason": None, "updated_at": now}
         if vendors:
             fields["vendors_requested"] = vendors
@@ -510,6 +540,27 @@ class OpportunityStore:
         return CAPTURED, f"Posting text {verb}. The desktop drafts it on its next run."
 
     # status changes
+
+    def approve(self, opp_id: str, *, user_id: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+        """Approve a proposed or skipped job: ``captured`` when it already has its posting text,
+        else ``approved``. Decided in the transaction, so text that arrived since the list was read
+        still counts. Returns (job, message)."""
+        ref = self._ref(opp_id)
+
+        @firestore.transactional
+        def run(tx) -> str:
+            snap = ref.get(transaction=tx)
+            if not snap.exists:
+                raise KeyError(f"Opportunity {opp_id} not found")
+            data = snap.to_dict() or {}
+            self._check_owner(data, user_id, opp_id)
+            target, message = approve_target(data)
+            check_transition(data.get("status") or "", target, (PROPOSED, SKIPPED))
+            tx.update(ref, {"status": target, "skip_reason": None, "updated_at": _now()})
+            return message
+
+        message = run(self.db.transaction())
+        return self.get(opp_id) or {}, message
 
     def set_status(
         self,

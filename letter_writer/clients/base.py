@@ -135,6 +135,10 @@ class ModelRole(Enum):
 
 
 class BaseClient:
+    # Set by client.get_client after construction; read via getattr with defaults.
+    _vendor_key: str
+    _role_overrides: Dict[str, str]
+
     def __init__(self) -> None:
         self.total_cost = 0.0
         self.total_input_tokens = 0

@@ -81,6 +81,43 @@ def test_upsert_proposed_merges_and_never_downgrades(opportunity_store):
     assert doc["alert_message_ids"] == ["m1", "m2"]
 
 
+def test_proposal_with_text_is_queued_when_approved(opportunity_store):
+    store = opportunity_store
+    with_text, _ = store.upsert_proposed(USER, url=JOB_URL, title="Engineer", text="  Full posting  ", html="<p>Full posting</p>")
+    doc = store.get(with_text)
+    assert doc["status"] == PROPOSED
+    assert (doc["capture"]["text"], doc["capture"]["html"], doc["capture"]["via"]) == ("Full posting", "<p>Full posting</p>", "alert")
+    approved, message = store.approve(with_text, user_id=USER)
+    assert approved["status"] == CAPTURED and "next run" in message
+    # A capture already there is never replaced by a later alert.
+    store.upsert_proposed(USER, url=JOB_URL, text="Other text")
+    assert store.get(with_text)["capture"]["text"] == "Full posting"
+
+    bare, _ = store.upsert_proposed(USER, url="https://example.com/jobs/bare")
+    store.set_status(bare, SKIPPED, user_id=USER, fields={"skip_reason": "x"})
+    approved, message = store.approve(bare, user_id=USER)
+    assert (approved["status"], approved["skip_reason"]) == (APPROVED, None) and "Paste" in message
+    with pytest.raises(TransitionError):
+        store.approve(bare, user_id=USER)
+    with pytest.raises(OwnershipError):
+        store.approve(bare, user_id="intruder")
+    with pytest.raises(KeyError):
+        store.approve("missing", user_id=USER)
+
+    # Text arriving for a job you already approved queues it; for one in the pipeline it is ignored.
+    store.upsert_proposed(USER, url="https://example.com/jobs/bare", text="Late text")
+    doc = store.get(bare)
+    assert (doc["status"], doc["capture"]["text"]) == (CAPTURED, "Late text")
+    done, _ = store.upsert_proposed(USER, url="https://example.com/jobs/done", status=DONE)
+    store.upsert_proposed(USER, url="https://example.com/jobs/done", text="Too late")
+    assert store.get(done)["capture"] is None and store.get(done)["status"] == DONE
+
+    # Sharing the link of a proposal that has its text queues it too.
+    linked, _ = store.upsert_proposed(USER, url="https://example.com/jobs/linked", text="Posting")
+    _, status, _ = store.capture(USER, url="https://example.com/jobs/linked", via="share_url")
+    assert status == CAPTURED
+
+
 def test_set_status_checks_from_states_owner_and_table(opportunity_store):
     store = opportunity_store
     opp_id, _ = store.upsert_proposed(USER, url=JOB_URL)

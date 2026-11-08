@@ -78,7 +78,10 @@ def preview_proposals(mails: Sequence[Dict[str, Any]], classifier: Optional["Cla
     for mail in mails:
         result = parse_alert(mail)
         for p in result.proposals:
-            out.append({"mail": mail.get("message_id"), "action": "propose", "key": ops.canonical_key(p.url), "title": p.title, "company": p.company, "location": p.location})
+            row = {"mail": mail.get("message_id"), "action": "propose", "key": ops.canonical_key(p.url), "title": p.title, "company": p.company, "location": p.location}
+            if p.text.strip():
+                row["text_chars"] = len(p.text.strip())
+            out.append(row)
         for e in result.events:
             out.append({"mail": mail.get("message_id"), "action": e.kind, "key": ops.canonical_key(e.job_url) if e.job_url else "", "title": e.job_title, "company": e.company})
         if result.unparsed:
@@ -214,7 +217,17 @@ def propose(
                         last = max(earlier, key=lambda e: e.when)
                         extra = {"history_note": f"You applied to {last.company} before" + (f" ({last.title}, {last.when[:10]})" if last.title else "") + "."}
             opp_id, created = store.upsert_proposed(
-                user_id, url=p.url, title=p.title, company=p.company, location=p.location, alert_message_id=message_id, status=status, extra=extra
+                user_id,
+                url=p.url,
+                title=p.title,
+                company=p.company,
+                location=p.location,
+                alert_message_id=message_id,
+                status=status,
+                extra=extra,
+                text=p.text,
+                html=p.html,
+                via="alert",
             )
             ids.append(opp_id)
             if created and status != ops.PROPOSED:

@@ -14,7 +14,7 @@ from letter_writer.paragraph_service import filter_items_to_focus, format_regene
 class _Client:
     def __init__(self, reply: str) -> None:
         self.reply = reply
-        self.calls = []
+        self.calls: list[dict] = []
 
     def call(self, model_role, system, user_messages, **kwargs):
         self.calls.append({"role": model_role, "system": system, "user": user_messages, **kwargs})

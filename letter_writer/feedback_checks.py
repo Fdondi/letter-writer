@@ -757,10 +757,11 @@ def normalize_feedback_value(
                 "quote": str(it.get("quote") or "").strip(),
                 "matched_text": str(it.get("matched_text") or "").strip(),
             }
-            if it.get("span_start") is not None:
+            span_start, span_end = it.get("span_start"), it.get("span_end")
+            if span_start is not None and span_end is not None:
                 try:
-                    row["span_start"] = int(it.get("span_start"))
-                    row["span_end"] = int(it.get("span_end"))
+                    row["span_start"] = int(span_start)
+                    row["span_end"] = int(span_end)
                 except (TypeError, ValueError):
                     pass
             dv = str(it.get("draft_vendor") or "").strip()

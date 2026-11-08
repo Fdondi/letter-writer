@@ -147,6 +147,21 @@ test("approve, skip with a reason, and paste text call the API and reload", asyn
   await waitFor(() => expect(global.fetch.mock.calls.length).toBeGreaterThanOrEqual(4));
 });
 
+test("a proposal that came with its posting text says approving queues it", async () => {
+  mockList([
+    { id: "p2", status: "proposed", title: "Texted Engineer", has_capture: true },
+    { id: "p3", status: "proposed", title: "Bare Engineer", has_capture: false },
+  ]);
+  fetchWithHeartbeat.mockResolvedValue({ data: { status: "ok", message: "Approved. The posting text is already here." } });
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  const texted = await screen.findByTestId("opportunity-p2");
+  expect(within(texted).getByText(/Posting text included/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("opportunity-p3")).queryByText(/Posting text included/)).not.toBeInTheDocument();
+  await user.click(within(texted).getByRole("button", { name: "Approve" }));
+  expect(await screen.findByText("Approved. The posting text is already here.")).toBeInTheDocument();
+});
+
 test("crafting the letter of a ready job hands its session to the caller", async () => {
   const user = userEvent.setup();
   const onOpened = jest.fn();

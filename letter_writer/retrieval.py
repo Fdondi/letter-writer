@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 from pathlib import Path
 from openai import OpenAI
 import typer
@@ -135,7 +135,7 @@ def select_top_documents(
     logger.debug("[RAG] select_top_documents: input %s docs", len(search_result))
     if not search_result:
         logger.debug("[RAG] select_top_documents: empty input, returning empty")
-        return {"top_docs": [], "all_scores": {}, "all_briefs": {}}
+        return {"top_docs": [], "all_scores": {}, "all_briefs": {}, "score_details": {}, "laya": {}}
 
     retrieved_docs: Dict[str, dict] = {}
     for doc in search_result:
@@ -234,7 +234,7 @@ _LAYA_SCORE_KEYS = (
 )
 
 
-def _laya_score_fields(details: dict) -> dict:
+def _laya_score_fields(details: Mapping[str, Any]) -> dict:
     out: dict = {}
     for key in _LAYA_SCORE_KEYS:
         if key in details and details[key] is not None:

@@ -68,7 +68,7 @@ def fit_score(competences: Optional[Dict[str, Any]]) -> Optional[float]:
             continue
         need = str(comp.get("need") or "").strip().lower()
         presence = DEFAULT_LEVEL.get(str(comp.get("level") or "").strip().lower())
-        importance = DEFAULT_NEED.get(need)
+        importance: Optional[float] = DEFAULT_NEED.get(need)
         if presence is None or importance is None:
             continue
         if need in LOG_SCALED_NEEDS:

@@ -69,6 +69,15 @@ def test_list_and_triage(env):
     assert client.post(f"/api/opportunities/{proposed}/approve/").status_code == 409
 
 
+def test_approving_a_proposal_with_its_text_queues_it(env):
+    client, _, store = env
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, title="Engineer", text="Full posting")
+    listed = client.get("/api/opportunities/?status=proposed").json()["opportunities"]
+    assert listed[0]["has_capture"] is True and listed[0]["capture_via"] == "alert"
+    res = client.post(f"/api/opportunities/{opp_id}/approve/").json()
+    assert res["opportunity"]["status"] == ops.CAPTURED and "next run" in res["message"]
+
+
 def test_other_users_jobs_are_not_found(env):
     client, _, store = env
     other, _ = store.upsert_proposed("someone-else", url="https://example.com/other")

@@ -101,7 +101,7 @@ def feedback_state(letter: str, item: Mapping[str, Any], category: str) -> str:
 def apply_laya_rag_scores(
     job_text: str,
     retrieved_docs: Mapping[str, Mapping[str, Any]],
-    reranked: MutableMapping[str, dict],
+    reranked: MutableMapping[str, Any],
     *,
     predict: Optional[PredictFn] = None,
 ) -> Dict[str, Any]:

@@ -181,10 +181,7 @@ fun PipelineScreen(graph: AppGraph, onOpenLetter: (Int) -> Unit, modifier: Modif
                             busy = busyId == job.id,
                             isCurrentLetter = session?.opportunityId == job.id,
                             onApprove = {
-                                act(job.id) {
-                                    graph.opportunities.transition(sub, job.id, setOf(OpportunityStatus.PROPOSED), OpportunityStatus.APPROVED)
-                                    "Approved. Add the posting text under Needs text."
-                                }
+                                act(job.id) { graph.opportunities.approve(sub, job.id).message }
                             },
                             onSkip = { skipping = job },
                             onRestore = {
@@ -311,6 +308,9 @@ private fun JobCard(
         Text(statusLine(job), style = MaterialTheme.typography.bodySmall)
         if (job.status == OpportunityStatus.PROPOSED && job.historyNote.isNotEmpty()) {
             Text(job.historyNote, style = MaterialTheme.typography.bodySmall)
+        }
+        if (job.status in setOf(OpportunityStatus.PROPOSED, OpportunityStatus.SKIPPED) && job.captureText.isNotBlank()) {
+            Text("Posting text included: approving queues it for drafting.", style = MaterialTheme.typography.bodySmall)
         }
         if (job.outcomeLine.isNotEmpty()) {
             Text("Outcome: ${job.outcomeLine}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)

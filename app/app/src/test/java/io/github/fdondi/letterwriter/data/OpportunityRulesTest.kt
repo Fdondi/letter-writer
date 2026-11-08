@@ -104,6 +104,29 @@ class OpportunityRulesTest {
         OpportunityRules.checkTransition(existing("proposed"), "id", sub, setOf(OpportunityStatus.PROPOSED), OpportunityStatus.APPROVED)
     }
 
+    private fun withText(job: Opportunity, text: String) =
+        Opportunity(job.id, JsonObject(job.data + ("capture" to JsonObject(mapOf("text" to JsonPrimitive(text), "via" to JsonPrimitive("alert"))))))
+
+    @Test
+    fun approvingAProposalWithItsTextQueuesIt() {
+        val queued = OpportunityRules.planApprove(sub, withText(existing("proposed"), "Full posting"), "id", now)
+        assertEquals(OpportunityStatus.CAPTURED, queued.outcome.status)
+        assertEquals("captured", queued.fields!!["status"])
+        assertNull(queued.fields!!["capture"]) // the text already stored stays as it is
+
+        val waiting = OpportunityRules.planApprove(sub, existing("skipped"), "id", now)
+        assertEquals(OpportunityStatus.APPROVED, waiting.outcome.status)
+        assertEquals(OpportunityStatus.APPROVED, OpportunityRules.planApprove(sub, withText(existing("proposed"), "  "), "id", now).outcome.status)
+
+        // A bare link shared for a proposal that has its text queues it the same way.
+        val link = OpportunityRules.planCapture(sub, CaptureRequest("", url, "share_url"), withText(existing("proposed"), "Full posting"), now)
+        assertEquals(OpportunityStatus.CAPTURED, link.outcome.status)
+
+        assertThrows(IllegalStateException::class.java) { OpportunityRules.planApprove(sub, existing("approved"), "id", now) }
+        assertThrows(SecurityException::class.java) { OpportunityRules.planApprove(sub, existing("proposed", user = "other"), "id", now) }
+        assertThrows(NoSuchElementException::class.java) { OpportunityRules.planApprove(sub, null, "id", now) }
+    }
+
     @Test
     fun emptyCaptureIsRefused() {
         assertThrows(IllegalArgumentException::class.java) {

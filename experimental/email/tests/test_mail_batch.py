@@ -55,6 +55,25 @@ def test_propose_creates_jobs_once_and_records_every_mail(mail_store, tmp_path, 
     assert again["skipped_seen"] == 4 and again["new"] == 0
 
 
+def test_proposals_keep_posting_text_a_template_found(mail_store, monkeypatch):
+    mail = json.loads((ALERTS / "jobs_ch_recommendations.json").read_text(encoding="utf-8"))
+    real_parse = mail_batch.parse_alert
+
+    def parse_with_text(m):
+        result = real_parse(m)
+        result.proposals[0].text = "Full posting from the site"
+        return result
+
+    monkeypatch.setattr(mail_batch, "parse_alert", parse_with_text)
+    rows = mail_batch.preview_proposals([mail])
+    assert rows[0]["text_chars"] == len("Full posting from the site") and "text_chars" not in rows[1]
+
+    mail_batch.propose(mail_store, USER, [mail], letters=[])
+    with_text = [j for j in mail_store.list_for_user(USER) if j.get("capture")]
+    assert len(with_text) == 1 and with_text[0]["status"] == ops.PROPOSED
+    assert (with_text[0]["capture"]["text"], with_text[0]["capture"]["via"]) == ("Full posting from the site", "alert")
+
+
 def test_applied_mail_flips_a_proposed_job(mail_store):
     store = mail_store
     opp_id, _ = store.upsert_proposed(USER, url="https://www.linkedin.com/jobs/view/4100000010/", title="AI Engineer")
