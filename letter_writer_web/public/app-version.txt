@@ -1,3 +1,4 @@
+0.85.0 - Two separate routes from a new home page (web and phone): "New letter", or a job-pipeline stage with its count. Each route, and each pipeline job, keeps its own letter: switching saves the current work and restores it on return, with no "replace the letter in progress?" question
 0.84.0 - Job pipeline: a proposal can arrive with its posting text (from alerts whose site gives it directly); approving it on the web, the phone or the API queues it for drafting instead of "Needs text", and such proposals say so on their card
 0.83.0 - Do not auto-retry insufficient API credits; show clear 402 and allow manual Retry
 0.82.0 - Opportunity pipeline: the desktop wakes every 3h, fit-rates new jobs (Rated queue with an editable rating), drafts only the best up to a rolling 24h cap (default 5), and archives jobs that wait over 3 days (re-enable from the web)

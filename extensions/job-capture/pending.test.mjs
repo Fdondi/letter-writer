@@ -207,7 +207,7 @@ test("background: with queueing off (signed out, desktop browser), the toolbar b
   assert.equal(env.ingested.length, 1, "the page is stashed at the app origin");
   assert.equal(env.ingested[0].queue, undefined, "the stash payload carries no queue flag");
   assert.equal(env.commits.length, 0, "no Firestore write with queueing off");
-  assert.equal(JSON.stringify(env.created), JSON.stringify([{ url: "https://localhost:8443/?capture=c1" }]));
+  assert.equal(JSON.stringify(env.created), JSON.stringify([{ url: "https://localhost:8443/write?capture=c1" }]));
 });
 
 // --- direct-to-Firestore queueing (signed in via the identity API) ---

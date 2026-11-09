@@ -1,28 +1,48 @@
 import React from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import OpportunitiesPage from "../components/OpportunitiesPage";
-import { useJobSession } from "../contexts/JobSessionContext";
-import { harnessRestorePath } from "../utils/harnessFixtureBoot";
-import { showNotification } from "../utils/apiNotifications";
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import OpportunitiesPage, { TABS, defaultStage, useOpportunities } from "../components/OpportunitiesPage";
+import { BATCH_HOME, reloadInto } from "../utils/workMode";
 
-/** `/opportunities`: the job pipeline. Opening a ready job restores its drafts like a backup. */
+/**
+ * `/jobs/:stage`: one stage of the job pipeline (batch route). Opening a job's letter makes it the
+ * session in its own slot on the server, so the page reloads into it pristine.
+ */
 export default function JobsPage() {
   const navigate = useNavigate();
+  const { stage } = useParams();
   const [searchParams] = useSearchParams();
-  const session = useJobSession();
+  const highlightId = searchParams.get("id");
+
+  if (!TABS.some((t) => t.key === stage)) return <PickStage highlightId={highlightId} />;
 
   return (
     <OpportunitiesPage
-      highlightId={searchParams.get("id")}
-      onOpened={(sessionState, sessionId, opportunity) => {
-        // A completed job's drafts are the candidates: jump straight to crafting the final letter.
-        const result = session.applyBackupRestore(sessionState, sessionId, { forceAssembly: true });
-        const path = harnessRestorePath(result);
-        navigate(path, { state: path === "/" ? {} : { rehydrated: true } });
-        if (result?.restored) {
-          showNotification(`Opened the drafts for ${opportunity?.title || "the job"}`);
-        }
+      stage={stage}
+      highlightId={highlightId}
+      onHome={() => navigate("/")}
+      onOpened={(_sessionState, _sessionId, opportunity, resumed) => {
+        const title = opportunity?.title || "the job";
+        reloadInto(`${BATCH_HOME}/${stage}`, {
+          openLetter: true,
+          forceAssembly: true,
+          notice: resumed ? `Continuing the letter for ${title}` : `Opened the drafts for ${title}`,
+        });
       }}
     />
   );
+}
+
+/** The old `/opportunities?id=…` links. */
+export function LegacyJobsRedirect() {
+  const location = useLocation();
+  return <Navigate to={`${BATCH_HOME}${location.search}`} replace />;
+}
+
+/** `/jobs`: the highlighted job's stage, else the first with work. */
+function PickStage({ highlightId }) {
+  const { items, loaded, counts } = useOpportunities();
+  if (!loaded) return <div style={{ padding: 20, opacity: 0.7 }}>Loading…</div>;
+  const stage = defaultStage(items, counts, highlightId);
+  const query = highlightId ? `?id=${encodeURIComponent(highlightId)}` : "";
+  return <Navigate to={`${BATCH_HOME}/${stage}${query}`} replace />;
 }

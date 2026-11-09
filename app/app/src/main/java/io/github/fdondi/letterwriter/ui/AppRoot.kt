@@ -54,7 +54,16 @@ import io.github.fdondi.letterwriter.ui.settings.CostsScreen
 import io.github.fdondi.letterwriter.ui.settings.CvScreen
 import io.github.fdondi.letterwriter.ui.settings.ExamplesScreen
 import io.github.fdondi.letterwriter.ui.settings.InstructionsScreen
+import io.github.fdondi.letterwriter.ui.pipeline.HomeScreen
+import io.github.fdondi.letterwriter.ui.pipeline.JobStage
 import io.github.fdondi.letterwriter.ui.pipeline.PipelineScreen
+import io.github.fdondi.letterwriter.data.Opportunity
+import io.github.fdondi.letterwriter.pipeline.WorkMode
+import io.github.fdondi.letterwriter.pipeline.WorkSession
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.runtime.key
+import androidx.compose.ui.text.style.TextOverflow
 import io.github.fdondi.letterwriter.ui.settings.SettingsScreen
 import io.github.fdondi.letterwriter.ui.write.WriteScreen
 import io.github.fdondi.letterwriter.ui.write.WriteTab
@@ -62,9 +71,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 
-private enum class Destination(val title: String) {
-    WRITE("Write a letter"),
-    PIPELINE("Job pipeline"),
+/** Screens; [inDrawer] ones are in the menu, the two routes are entered from [HOME]. */
+private enum class Destination(val title: String, val inDrawer: Boolean = true) {
+    HOME("Home"),
+    WRITE("New letter", inDrawer = false),
+    JOBS("Job pipeline", inDrawer = false),
     CV("CV"),
     EXAMPLES("Previous examples"),
     INSTRUCTIONS("AI instructions"),
@@ -89,6 +100,7 @@ fun SignedInRoot(graph: AppGraph, user: SignedInUser) {
             graph.profiles.load(user.sub)
             graph.apiKeys.value = graph.profiles.loadApiKeys(user.sub)
             graph.costs.init()
+            graph.separateRoutes()
             Boot.Ready
         } catch (e: ProfileMissingException) {
             Boot.Failed(e.message ?: "No profile for this account")
@@ -116,23 +128,77 @@ fun SignedInRoot(graph: AppGraph, user: SignedInUser) {
 private fun AppShell(graph: AppGraph, user: SignedInUser) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    var destination by rememberSaveable { mutableStateOf(Destination.WRITE) }
-    var writeTab by rememberSaveable { mutableIntStateOf(WriteTab.JOB) }
+    var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
+    var stage by rememberSaveable { mutableStateOf(JobStage.READY) }
+    // Each route remembers its tab, so going back to it shows its letter where it was left.
+    var liveTab by rememberSaveable { mutableIntStateOf(WriteTab.JOB) }
+    var batchTab by rememberSaveable { mutableIntStateOf(WriteTab.FINAL) }
+    val mode by graph.mode.collectAsState()
     val snackbar = remember { SnackbarHostState() }
-    val message by graph.flow.message.collectAsState()
+    val liveMessage by graph.liveFlow.message.collectAsState()
+    val batchMessage by graph.batchFlow.message.collectAsState()
+    val batchSession by graph.batchFlow.session.collectAsState()
+    val batchLoaded by graph.batchFlow.loaded.collectAsState()
     val shared by graph.incomingShare.collectAsState()
     val fakePaidApis by graph.deviceSettings.fakePaidApis.collectAsState(initial = false)
 
-    LaunchedEffect(message) {
-        val m = message ?: return@LaunchedEffect
+    LaunchedEffect(liveMessage) {
+        val m = liveMessage ?: return@LaunchedEffect
         snackbar.showSnackbar(m)
-        graph.flow.dismissMessage()
+        graph.liveFlow.dismissMessage()
     }
+    LaunchedEffect(batchMessage) {
+        val m = batchMessage ?: return@LaunchedEffect
+        snackbar.showSnackbar(m)
+        graph.batchFlow.dismissMessage()
+    }
+
+    fun newLetter() {
+        graph.mode.value = WorkMode.LIVE
+        destination = Destination.WRITE
+    }
+
+    fun showStage(s: JobStage) {
+        graph.mode.value = WorkMode.BATCH
+        stage = s
+        destination = Destination.JOBS
+    }
+
+    /** Opens a pipeline job's letter; the letter open before (a job's or the new one) stays as it was. */
+    val openJob: suspend (Opportunity, Boolean) -> Unit = { job, reload ->
+        val alreadyOpen = graph.batchFlow.store.current()?.opportunityId == job.id
+        graph.batchFlow.openOpportunity(job, reload)
+        graph.mode.value = WorkMode.BATCH
+        stage = JobStage.of(job.status)
+        // The paragraph review on the Final tab shows the questions next to the text they are about.
+        if (!alreadyOpen || reload) batchTab = WriteTab.FINAL
+        destination = Destination.WRITE
+    }
+
     LaunchedEffect(shared) {
         if (shared != null) {
+            // A shared posting is a new letter.
+            graph.mode.value = WorkMode.LIVE
             destination = Destination.WRITE
-            writeTab = WriteTab.JOB
+            liveTab = WriteTab.JOB
         }
+    }
+    // A pipeline letter that was discarded or saved away leaves nothing to show: back to its stage.
+    LaunchedEffect(mode, destination, batchSession, batchLoaded) {
+        if (mode == WorkMode.BATCH && destination == Destination.WRITE && batchLoaded && batchSession == null) {
+            // The state flow may lag a job just opened; the store has the last word.
+            if (graph.batchFlow.store.current() == null) destination = Destination.JOBS
+        }
+    }
+    BackHandler(enabled = destination != Destination.HOME) {
+        destination = if (destination == Destination.WRITE && mode == WorkMode.BATCH) Destination.JOBS else Destination.HOME
+    }
+
+    val title = when (destination) {
+        Destination.WRITE -> if (mode == WorkMode.BATCH) batchSession?.let { letterTitle(it) } ?: "Pipeline letter" else "New letter"
+        Destination.JOBS -> stage.title
+        Destination.HOME -> "Letter Writer"
+        else -> destination.title
     }
 
     ModalNavigationDrawer(
@@ -140,7 +206,7 @@ private fun AppShell(graph: AppGraph, user: SignedInUser) {
         drawerContent = {
             ModalDrawerSheet {
                 Text(user.email ?: user.displayName.orEmpty(), Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall)
-                for (d in Destination.entries) {
+                for (d in Destination.entries.filter { it.inDrawer }) {
                     NavigationDrawerItem(
                         label = { Text(d.title) },
                         selected = d == destination,
@@ -158,9 +224,15 @@ private fun AppShell(graph: AppGraph, user: SignedInUser) {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(destination.title) },
+                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, contentDescription = "Menu") }
+                        if (destination == Destination.WRITE || destination == Destination.JOBS) {
+                            IconButton(onClick = {
+                                destination = if (destination == Destination.WRITE && mode == WorkMode.BATCH) Destination.JOBS else Destination.HOME
+                            }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                        } else {
+                            IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, contentDescription = "Menu") }
+                        }
                     },
                     actions = { AppVersionLabel() },
                 )
@@ -181,32 +253,38 @@ private fun AppShell(graph: AppGraph, user: SignedInUser) {
                 CrashReportCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 CostConsentBanner(graph)
                 val content = Modifier.fillMaxSize()
-                when (destination) {
-                    Destination.WRITE -> WriteScreen(
-                        graph,
-                        tab = writeTab,
-                        onTab = { writeTab = it },
-                        onSentToPipeline = { destination = Destination.PIPELINE },
-                        modifier = content,
-                    )
-                    Destination.PIPELINE -> PipelineScreen(
-                        graph,
-                        onOpenLetter = { tab ->
-                            writeTab = tab
-                            destination = Destination.WRITE
-                        },
-                        modifier = content,
-                    )
-                    Destination.CV -> CvScreen(graph, content)
-                    Destination.EXAMPLES -> ExamplesScreen(graph, content)
-                    Destination.INSTRUCTIONS -> InstructionsScreen(graph, content)
-                    Destination.SETTINGS -> SettingsScreen(graph, content)
-                    Destination.COSTS -> CostsScreen(graph, content)
+                // graph.flow follows the route: everything below re-subscribes when it changes.
+                key(mode) {
+                    when (destination) {
+                        Destination.HOME -> HomeScreen(
+                            graph,
+                            onNewLetter = ::newLetter,
+                            onStage = ::showStage,
+                            onOpenJob = openJob,
+                            modifier = content,
+                        )
+                        Destination.WRITE -> WriteScreen(
+                            graph,
+                            tab = if (mode == WorkMode.BATCH) batchTab else liveTab,
+                            onTab = { if (mode == WorkMode.BATCH) batchTab = it else liveTab = it },
+                            onSentToPipeline = { destination = Destination.HOME },
+                            modifier = content,
+                        )
+                        Destination.JOBS -> PipelineScreen(graph, stage, onOpenJob = openJob, modifier = content)
+                        Destination.CV -> CvScreen(graph, content)
+                        Destination.EXAMPLES -> ExamplesScreen(graph, content)
+                        Destination.INSTRUCTIONS -> InstructionsScreen(graph, content)
+                        Destination.SETTINGS -> SettingsScreen(graph, content)
+                        Destination.COSTS -> CostsScreen(graph, content)
+                    }
                 }
             }
         }
     }
 }
+
+private fun letterTitle(s: WorkSession): String? =
+    listOf(s.intake.companyName, s.intake.jobTitle).filter { it.isNotBlank() }.joinToString(" — ").ifEmpty { null }
 
 /** Same string the web shows beside the title, from `letter_writer_web/public/app-version.txt` at build time. */
 @Composable

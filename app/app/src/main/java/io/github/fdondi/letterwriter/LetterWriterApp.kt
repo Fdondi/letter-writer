@@ -32,9 +32,13 @@ import io.github.fdondi.letterwriter.llm.Catalogs
 import io.github.fdondi.letterwriter.llm.LlmClient
 import io.github.fdondi.letterwriter.llm.ModelOverrides
 import io.github.fdondi.letterwriter.llm.ModelVendor
+import io.github.fdondi.letterwriter.pipeline.BatchStash
 import io.github.fdondi.letterwriter.pipeline.VendorFlowEngine
+import io.github.fdondi.letterwriter.pipeline.WorkMode
 import io.github.fdondi.letterwriter.pipeline.WorkSessionStore
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.serialization.json.JsonObject
 import java.io.File
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,13 +81,17 @@ class LetterWriterApp : Application() {
     /** A new demo starts without the previous demo's letter in progress or cost queue. */
     private fun resetDemo() {
         val dir = AppGraph.demoDir(this)
-        runBlocking(Dispatchers.IO) { WorkSessionStore.at(AppGraph.workSessionFile(dir)).update { null } }
+        runBlocking(Dispatchers.IO) {
+            WorkSessionStore.at(AppGraph.workSessionFile(dir)).update { null }
+            WorkSessionStore.at(AppGraph.batchSessionFile(dir)).update { null }
+        }
+        dir.resolve("datastore/batch_jobs").deleteRecursively()
         dir.resolve("costs").deleteRecursively()
     }
 
     private fun use(graph: AppGraph) {
         _graph.value = graph
-        KeepAlive.watch(this, graph.flow.running)
+        KeepAlive.watch(this, graph.running)
     }
 }
 
@@ -152,8 +160,35 @@ class AppGraph(
         return DecisionModelClient(deviceSettings.currentDecisionModel(), key) to ""
     }
 
-    val workSessions = WorkSessionStore.at(workSessionFile(dataDir))
-    val flow by lazy { VendorFlowEngine(this, workSessions) }
+    /**
+     * The two routes keep separate letters: a new letter written now ([WorkMode.LIVE]) and the
+     * desktop pipeline's jobs ([WorkMode.BATCH], one parked letter per job in [batchStash]).
+     * [flow] and [workSessions] are the current route's.
+     */
+    val mode = MutableStateFlow(WorkMode.LIVE)
+    val liveSessions = WorkSessionStore.at(workSessionFile(dataDir))
+    val batchSessions = WorkSessionStore.at(batchSessionFile(dataDir))
+    val batchStash = BatchStash(dataDir.resolve("datastore/batch_jobs"))
+    val liveFlow by lazy { VendorFlowEngine(this, liveSessions) }
+    val batchFlow by lazy { VendorFlowEngine(this, batchSessions, batchStash) }
+    val flow: VendorFlowEngine get() = if (mode.value == WorkMode.BATCH) batchFlow else liveFlow
+    val workSessions: WorkSessionStore get() = flow.store
+
+    /** Tasks of both routes: a letter keeps drafting while the other route is shown. */
+    val running: Flow<Map<String, String>> by lazy {
+        combine(liveFlow.running, batchFlow.running) { live, batch -> live + batch.mapKeys { "batch/${it.key}" } }
+    }
+
+    /**
+     * Before the routes were separate, a job's drafts were opened into the one letter in progress.
+     * Such a letter moves to the batch route (once), so the new-letter route starts clean.
+     */
+    suspend fun separateRoutes() {
+        val live = liveSessions.current() ?: return
+        if (live.opportunityId == null) return
+        if (batchSessions.current() == null) batchSessions.update { live } else batchStash.save(live)
+        liveSessions.update { s -> if (s?.sessionId == live.sessionId) null else s }
+    }
 
     /** Text or URL received through the Android share sheet, consumed by the intake screen. */
     val incomingShare = MutableStateFlow<String?>(null)
@@ -166,6 +201,8 @@ class AppGraph(
         fun demoDir(app: Application): File = app.filesDir.resolve("demo")
 
         fun workSessionFile(dataDir: File): File = dataDir.resolve("datastore/work_session.json")
+
+        fun batchSessionFile(dataDir: File): File = dataDir.resolve("datastore/batch_session.json")
 
         /** The real app: Google sign-in, the `letter` Firestore database, BigQuery and OpenAI embeddings. */
         fun firebase(app: Application): AppGraph = AppGraph(app, { g ->

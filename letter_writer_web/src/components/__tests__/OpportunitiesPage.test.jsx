@@ -170,9 +170,43 @@ test("crafting the letter of a ready job hands its session to the caller", async
   await screen.findByText("Ready Engineer");
   expect(screen.getByRole("tab", { name: /Ready/ })).toHaveAttribute("aria-selected", "true");
   await user.click(screen.getByRole("button", { name: "Craft letter" }));
-  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/r1/open/", { method: "POST" });
-  expect(onOpened).toHaveBeenCalledWith({ vendors: { openai: {} } }, "s1", { id: "r1", title: "Ready Engineer" });
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/r1/open/", { method: "POST", body: JSON.stringify({ reload: false }) });
+  expect(onOpened).toHaveBeenCalledWith({ vendors: { openai: {} } }, "s1", { id: "r1", title: "Ready Engineer" }, false);
   await waitFor(() => expect(screen.getByRole("button", { name: "Craft letter" })).not.toBeDisabled());
+});
+
+test("one stage: no tabs, its jobs only, and a way home", async () => {
+  const user = userEvent.setup();
+  const onHome = jest.fn();
+  render(<OpportunitiesPage stage="rated" onHome={onHome} />);
+  expect(await screen.findByText("Rated Engineer")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Rated (2)" })).toBeInTheDocument();
+  expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  expect(screen.queryByText("Ready Engineer")).not.toBeInTheDocument();
+  // Adding a job by hand belongs to the stages that start a job, not to this one.
+  expect(screen.queryByText("Add a job by hand")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "← Home" }));
+  expect(onHome).toHaveBeenCalled();
+});
+
+test("a letter in progress is continued, or reloaded from the desktop after a confirmation", async () => {
+  const user = userEvent.setup();
+  const onOpened = jest.fn();
+  mockList([{ id: "r2", status: "ready", title: "Half-done Engineer", in_progress: true }]);
+  fetchWithHeartbeat.mockResolvedValue({ data: { session_state: {}, session_id: "s2", opportunity: { id: "r2" }, resumed: true } });
+  const confirm = jest.spyOn(window, "confirm");
+  render(<OpportunitiesPage stage="ready" onOpened={onOpened} />);
+  await user.click(await screen.findByRole("button", { name: "Continue letter" }));
+  expect(fetchWithHeartbeat).toHaveBeenLastCalledWith("/api/opportunities/r2/open/", { method: "POST", body: JSON.stringify({ reload: false }) });
+  expect(onOpened).toHaveBeenLastCalledWith({}, "s2", { id: "r2" }, true);
+
+  confirm.mockReturnValueOnce(false);
+  await user.click(screen.getByRole("button", { name: "Reload drafts" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledTimes(1);
+  confirm.mockReturnValueOnce(true);
+  await user.click(screen.getByRole("button", { name: "Reload drafts" }));
+  expect(fetchWithHeartbeat).toHaveBeenLastCalledWith("/api/opportunities/r2/open/", { method: "POST", body: JSON.stringify({ reload: true }) });
+  confirm.mockRestore();
 });
 
 test("a failed action shows the error and keeps the list", async () => {

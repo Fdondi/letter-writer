@@ -11,6 +11,7 @@ import DraftColumn from "../components/paragraph-flow/DraftColumn";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
 import { persistLetterDocument } from "../utils/persistLetterDocument";
 import { FLOW_LEAVE_PROMPT, useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
+import { LIVE_HOME, intakePathFor } from "../utils/workMode";
 import {
   PARAGRAPH_FEEDBACK_TOPICS,
   assembledText,
@@ -511,8 +512,8 @@ export default function ParagraphFlowPage() {
 
   const leaveToIntake = useCallback(() => {
     persistNow();
-    navigate("/");
-  }, [persistNow, navigate]);
+    navigate(intakePathFor(session.workSlot));
+  }, [persistNow, navigate, session.workSlot]);
 
   const allowHistoryLeave = useFlowHistoryGuard({ enabled: true, onLeave: leaveToIntake });
 
@@ -534,7 +535,7 @@ export default function ParagraphFlowPage() {
     }
     session.resetIntake();
     allowHistoryLeave();
-    navigate("/");
+    navigate(LIVE_HOME);
   }, [session, navigate, allowHistoryLeave]);
 
   const handlePersistFinalLetter = useCallback(

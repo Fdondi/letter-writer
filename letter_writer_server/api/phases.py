@@ -11,6 +11,7 @@ from letter_writer_server.core.session import (
     require_auth,
 )
 from letter_writer_server.api.cost_utils import check_spending_limits
+from letter_writer_server.core import work_slots
 from letter_writer.feedback_checks import (
     PHASED_FEEDBACK_CATEGORY_KEYS,
     get_phased_feedback_checker_prompts,
@@ -264,16 +265,14 @@ def get_session_state(session: Session = Depends(get_session)):
 @router.post("/clear/")
 def clear_session(session: Session = Depends(get_session)):
     old_id = session.session_key
-    user = session.get("user")
-    auth_time = session.get("auth_time")
+    # The user and auth_time (require_auth treats a missing auth_time as epoch, failing the 24h
+    # check), plus the live/batch slot this session is and the parked other slots.
+    carried = work_slots.carried_state(session)
     if old_id:
         remove_agentic_live(old_id)
     session.clear()
-    if user:
-        session["user"] = user
-        # require_auth treats missing auth_time as 0 (epoch), which always fails the 24h check.
-        if auth_time is not None:
-            session["auth_time"] = auth_time
+    if carried.get("user"):
+        session.update(carried)
     # Rotate to a brand-new session id while keeping authenticated user context.
     session.session_key = secrets.token_urlsafe(32)
     return {
@@ -282,6 +281,41 @@ def clear_session(session: Session = Depends(get_session)):
         "new_session_id": session.session_key,
         "message": "Session cleared successfully"
     }
+
+
+class WorkModeRequest(BaseModel):
+    mode: str
+
+
+def _mode_payload(session: Session, **extra: Any) -> Dict[str, Any]:
+    slot = work_slots.current_slot(session)
+    return {
+        "status": "ok",
+        "slot": slot,
+        "mode": work_slots.mode_of(slot),
+        "live": work_slots.live_summary(session),
+        **extra,
+    }
+
+
+@router.get("/mode/")
+def get_work_mode(session: Session = Depends(get_session)):
+    """Which route the cookie session is on: ``live`` (a new letter) or ``batch`` (pipeline jobs)."""
+    return _mode_payload(session)
+
+
+@router.post("/mode/")
+def set_work_mode(request: Request, data: WorkModeRequest, session: Session = Depends(get_session)):
+    """Enter the live or batch route. The work of the route being left is parked and comes back
+    when it is entered again; the batch route starts on an empty session (each job has its own)."""
+    set_current_request(request)
+    if data.mode not in work_slots.MODES:
+        raise HTTPException(status_code=400, detail=f"mode must be one of {list(work_slots.MODES)}")
+    if work_slots.mode_of(work_slots.current_slot(session)) == data.mode:
+        return _mode_payload(session, changed=False, resumed=False)
+    log_user_input_event("phases.mode", {"mode": data.mode})
+    resumed = work_slots.switch_slot(session, data.mode)
+    return _mode_payload(session, changed=True, resumed=resumed)
 
 @router.post("/session/")
 def update_session_common_data(request: Request, data: Dict[str, Any], session: Session = Depends(get_session)):

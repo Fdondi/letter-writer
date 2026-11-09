@@ -20,6 +20,7 @@ import { showNotification } from "../utils/apiNotifications";
 import { useJobSession } from "../contexts/JobSessionContext";
 import { getScaleConfig } from "../utils/competenceScales";
 import { harnessRestorePath, loadHarnessFixture } from "../utils/harnessFixtureBoot";
+import { LIVE, LIVE_HOME, isLeavingForSwitch, modeOfSlot } from "../utils/workMode";
 
 export default function AppLayout() {
   const navigate = useNavigate();
@@ -69,7 +70,7 @@ export default function AppLayout() {
         const result = applyBackupRestore(payload.session_state || {}, payload.session_id || null);
         setSearchParams({}, { replace: true });
         const path = harnessRestorePath(result);
-        navigate(path, { replace: true, state: path === "/" ? {} : { rehydrated: true } });
+        navigate(path === "/" ? LIVE_HOME : path, { replace: true, state: path === "/" ? {} : { rehydrated: true } });
       } catch (e) {
         console.warn("Harness fixture load failed:", e);
         harnessFixtureBootRef.current = false;
@@ -85,7 +86,12 @@ export default function AppLayout() {
     if (isAuthenticated !== true) return undefined;
     const hasUnsaved = session.hasUnsavedComposeInput;
     if (!hasUnsaved) return undefined;
-    const handler = (e) => { e.preventDefault(); e.returnValue = ""; };
+    const handler = (e) => {
+      // A live/batch switch saved the work on the server before reloading.
+      if (isLeavingForSwitch()) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [isAuthenticated, session.hasUnsavedComposeInput]);
@@ -153,7 +159,7 @@ export default function AppLayout() {
             <AppVersionLabel />
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <button onClick={() => navigate("/opportunities")} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: location.pathname === "/opportunities" ? "#3b82f6" : "var(--button-bg)", color: location.pathname === "/opportunities" ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Jobs</button>
+            <button onClick={() => navigate("/")} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: location.pathname === "/" ? "#3b82f6" : "var(--button-bg)", color: location.pathname === "/" ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Home</button>
             <button onClick={() => setShowStyleBlade(true)} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: "var(--button-bg)", color: "var(--button-text)", cursor: "pointer", fontSize: "14px", position: "relative" }}>
               AI Instructions
               {instructionsUpstreamPending && (
@@ -162,7 +168,8 @@ export default function AppLayout() {
             </button>
             <button onClick={() => setShowCvOverlay(true)} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: showCvOverlay ? "#3b82f6" : "var(--button-bg)", color: showCvOverlay ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Your CV</button>
             <button onClick={() => setShowDocumentsOverlay(true)} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: showDocumentsOverlay ? "#3b82f6" : "var(--button-bg)", color: showDocumentsOverlay ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Previous Examples</button>
-            <button onClick={() => setShowRestoreOverlay(true)} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: showRestoreOverlay ? "#3b82f6" : "var(--button-bg)", color: showRestoreOverlay ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Restore</button>
+            {/* A restore replaces the session's letter: only on the new-letter route. */}
+            {modeOfSlot(session.workSlot) === LIVE && location.pathname !== "/" && <button onClick={() => setShowRestoreOverlay(true)} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: showRestoreOverlay ? "#3b82f6" : "var(--button-bg)", color: showRestoreOverlay ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Restore</button>}
             <button onClick={() => setShowSettingsOverlay(true)} style={{ padding: "8px 12px", border: "1px solid var(--border-color)", borderRadius: "4px", backgroundColor: showSettingsOverlay ? "#3b82f6" : "var(--button-bg)", color: showSettingsOverlay ? "white" : "var(--button-text)", cursor: "pointer", fontSize: "14px" }}>Settings</button>
             <CostDisplay onNavigate={() => setShowCostsOverlay(true)} />
             <AuthButton />
@@ -195,7 +202,7 @@ export default function AppLayout() {
             } else if (result.paragraph) {
               navigate("/flows/paragraph", { state: { rehydrated: true } });
             } else if (result.restored) {
-              navigate("/", { replace: true });
+              navigate(LIVE_HOME, { replace: true });
             }
             if (result.restored) {
               showNotification("Session restored from host backup");

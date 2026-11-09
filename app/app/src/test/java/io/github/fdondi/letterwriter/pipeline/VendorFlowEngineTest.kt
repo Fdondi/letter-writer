@@ -9,6 +9,7 @@ import io.github.fdondi.letterwriter.core.Json
 import io.github.fdondi.letterwriter.core.asObjectOrNull
 import io.github.fdondi.letterwriter.core.pyStr
 import io.github.fdondi.letterwriter.data.DocumentStore
+import io.github.fdondi.letterwriter.data.Opportunity
 import io.github.fdondi.letterwriter.data.OpportunityStatus
 import io.github.fdondi.letterwriter.data.SimilarDocument
 import io.github.fdondi.letterwriter.debug.DebugFixtures
@@ -382,5 +383,53 @@ class VendorFlowEngineTest {
         val error = s.vendorWork("openai").error
         assertNotNull(error)
         assertTrue(error!!, error.startsWith("Interrupted while “Writing the draft”"))
+    }
+
+    @Test
+    fun eachPipelineJobKeepsItsOwnLetterAndTheNewLetterIsNeverTouched() = runBlocking<Unit> {
+        val g = graph(ScriptedLlm()).signIn()
+        val ready = g.opportunities.observe(sub).first().single { it.status == OpportunityStatus.READY }
+        g.liveSessions.update { WorkSession(intake = JobIntake(jobText = "Live posting")) }
+        val other = Opportunity("other-job", buildJsonObject { put("status", "ready"); put("title", "Other") })
+        g.batchStash.save(WorkSession(intake = JobIntake(jobText = "Other posting"), opportunityId = other.id))
+
+        // Opening a job neither asks nor replaces anything: the new letter and the parked job stay.
+        val opened = g.batchFlow.openOpportunity(ready)
+        assertEquals(ready.id, opened.opportunityId)
+        assertEquals("Live posting", g.liveSessions.current()?.intake?.jobText)
+        assertEquals(setOf(other.id, ready.id), g.batchFlow.jobsInProgress.first())
+        g.batchSessions.update { it!!.copy(inputClusterText = it.inputClusterText + ("test-mark" to "Edited on the phone")) }
+
+        // Switching job parks this one with its edits and brings the other back.
+        assertEquals("Other posting", g.batchFlow.openOpportunity(other).intake.jobText)
+        assertEquals(setOf(ready.id), g.batchStash.ids.value)
+        val resumed = g.batchFlow.openOpportunity(ready)
+        assertEquals("Edited on the phone", resumed.inputClusterText["test-mark"])
+        assertEquals(setOf(other.id), g.batchStash.ids.value)
+        // Opening the open job again is the same letter; a reload takes the desktop's drafts.
+        assertEquals(resumed.sessionId, g.batchFlow.openOpportunity(ready).sessionId)
+        val reloaded = g.batchFlow.openOpportunity(ready, reload = true)
+        assertNull(reloaded.inputClusterText["test-mark"])
+        assertTrue(reloaded.sessionId != resumed.sessionId)
+        assertEquals("Live posting", g.liveSessions.current()?.intake?.jobText)
+
+        // The route follows the mode.
+        g.mode.value = WorkMode.BATCH
+        assertEquals(ready.id, g.workSessions.current()?.opportunityId)
+        g.mode.value = WorkMode.LIVE
+        assertEquals("Live posting", g.workSessions.current()?.intake?.jobText)
+    }
+
+    @Test
+    fun aJobLetterOpenedBeforeTheRoutesWereSeparateMovesToThePipelineRoute() = runBlocking<Unit> {
+        val g = graph(ScriptedLlm()).signIn()
+        g.liveSessions.update { WorkSession(intake = JobIntake(jobText = "Old job"), opportunityId = "old-job") }
+        g.separateRoutes()
+        assertNull(g.liveSessions.current())
+        assertEquals("old-job", g.batchSessions.current()?.opportunityId)
+        // A plain new letter stays where it is.
+        g.liveSessions.update { WorkSession(intake = JobIntake(jobText = "Mine")) }
+        g.separateRoutes()
+        assertEquals("Mine", g.liveSessions.current()?.intake?.jobText)
     }
 }

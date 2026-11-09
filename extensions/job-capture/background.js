@@ -252,7 +252,7 @@ async function ingestAndOpen(tab) {
 
   // Clear the "…" badge and restore the global pipeline count underneath it.
   await refreshStats();
-  await api.tabs.create({ url: `${origin}/?capture=${encodeURIComponent(captureId)}` });
+  await api.tabs.create({ url: `${origin}/write?capture=${encodeURIComponent(captureId)}` });
 }
 
 api.action.onClicked.addListener((tab) => {

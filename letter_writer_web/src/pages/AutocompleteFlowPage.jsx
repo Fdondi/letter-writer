@@ -53,7 +53,7 @@ export default function AutocompleteFlowPage() {
   return (
     <>
       <div style={{ marginBottom: 12 }}>
-        <button type="button" onClick={() => navigate("/")} style={{ padding: "8px 16px", backgroundColor: "var(--button-bg)", color: "var(--button-text)", border: "1px solid var(--border-color)", borderRadius: "4px", cursor: "pointer" }}>
+        <button type="button" onClick={() => navigate("/write")} style={{ padding: "8px 16px", backgroundColor: "var(--button-bg)", color: "var(--button-text)", border: "1px solid var(--border-color)", borderRadius: "4px", cursor: "pointer" }}>
           ← Back to job details
         </button>
       </div>

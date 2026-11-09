@@ -14,6 +14,7 @@ import { persistLetterDocument, buildVendorAiLetters } from "../utils/persistLet
 import { extractVendorDataFromRegistry } from "../utils/localState";
 import { extractVendorShelfEntries } from "../utils/sessionRehydrate";
 import { FLOW_LEAVE_PROMPT, useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
+import { BATCH, LIVE_HOME, intakePathFor, modeOfSlot, opportunityOfSlot } from "../utils/workMode";
 
 const REFERENCE_SIDEBAR_VIEWPORT_STYLE = {
   alignSelf: "stretch",
@@ -117,7 +118,7 @@ export default function VendorFlowPage() {
         suppressPlanAutoApprove: true,
       });
     }
-    navigate("/");
+    navigate(intakePathFor(session.workSlot));
   }, [session, letters, vendorStage, assemblyVisible, navigate]);
 
   const allowHistoryLeave = useFlowHistoryGuard({ enabled: true, onLeave: leaveToIntake });
@@ -334,8 +335,21 @@ export default function VendorFlowPage() {
     session.clearPendingVendorRestore();
     session.resetIntake();
     allowHistoryLeave();
-    navigate("/");
+    navigate(LIVE_HOME);
   }, [letters, session, navigate, allowHistoryLeave]);
+
+  // A pipeline job's letter: its work here is dropped for the desktop's drafts, in the same slot.
+  const pipelineJobId = modeOfSlot(session.workSlot) === BATCH ? opportunityOfSlot(session.workSlot) : null;
+  const handleReloadPipelineDrafts = useCallback(async () => {
+    if (!window.confirm("Discard your work on this letter and load the desktop's drafts again?")) return;
+    allowHistoryLeave();
+    try {
+      await session.openPipelineLetter(pipelineJobId, { reload: true });
+    } catch (e) {
+      console.error("Failed to reload the drafts:", e);
+      session.setError(extractErrorMessage(e));
+    }
+  }, [allowHistoryLeave, session, pipelineJobId, extractErrorMessage]);
 
   const handlePersistFinalLetter = useCallback(async (finalText) => {
     if (!finalText) {
@@ -460,8 +474,12 @@ export default function VendorFlowPage() {
     <div data-testid="vendor-flow" style={{ display: "flex", flexDirection: "row", alignItems: "stretch", gap: 12, width: "100%", flex: 1, minHeight: 0, boxSizing: "border-box", overflow: "hidden" }}>
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10, position: "relative", flexWrap: "wrap", flexShrink: 0 }}>
-          <button onClick={goBackToJobIntake} style={{ padding: "8px 16px", backgroundColor: "var(--button-bg)", color: "var(--button-text)", border: "1px solid var(--border-color)", borderRadius: "4px", cursor: "pointer" }}>← Back to job details</button>
-          <button type="button" onClick={handleCloseSessionAndRestart} style={{ padding: "8px 16px", backgroundColor: "#b91c1c", color: "white", border: "1px solid #991b1b", borderRadius: "4px", cursor: "pointer" }} title="Clear current session and restart with a blank input form">Close session and restart</button>
+          <button onClick={goBackToJobIntake} style={{ padding: "8px 16px", backgroundColor: "var(--button-bg)", color: "var(--button-text)", border: "1px solid var(--border-color)", borderRadius: "4px", cursor: "pointer" }}>{pipelineJobId ? "← Back to jobs" : "← Back to job details"}</button>
+          {pipelineJobId ? (
+            <button type="button" onClick={handleReloadPipelineDrafts} style={{ padding: "8px 16px", backgroundColor: "#b91c1c", color: "white", border: "1px solid #991b1b", borderRadius: "4px", cursor: "pointer" }} title="Discard the work on this letter here and load the desktop's drafts again">Reload drafts from the desktop</button>
+          ) : (
+            <button type="button" onClick={handleCloseSessionAndRestart} style={{ padding: "8px 16px", backgroundColor: "#b91c1c", color: "white", border: "1px solid #991b1b", borderRadius: "4px", cursor: "pointer" }} title="Clear current session and restart with a blank input form">Close session and restart</button>
+          )}
           {vendorStage === "assembly" && assemblyVisible && (
             <div style={{ position: "absolute", left: toggleX, transform: "translateX(-50%)" }}>
               <button onClick={() => setAssemblyVisible(false)} style={{ padding: "10px 14px", border: "1px solid var(--border-color)", borderRadius: "999px", backgroundColor: "var(--button-bg)", color: "var(--button-text)", cursor: "pointer", boxShadow: "0 2px 8px rgba(0,0,0,0.12)" }}>↑ Show phases</button>

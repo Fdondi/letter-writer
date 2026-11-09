@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,7 +38,7 @@ object KeepAlive {
     private var watching: CoroutineScope? = null
 
     /** Mirrors [running] (task key to label) and starts the service whenever work begins. */
-    fun watch(context: Context, running: StateFlow<Map<String, String>>) {
+    fun watch(context: Context, running: Flow<Map<String, String>>) {
         val app = context.applicationContext
         watching?.cancel()
         watching = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { scope ->

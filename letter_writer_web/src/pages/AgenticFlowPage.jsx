@@ -13,6 +13,7 @@ import { showNotification } from "../utils/apiNotifications";
 import { AGENTIC_TOPICS } from "../constants/feedbackTopics.js";
 import { normalizeAgenticThreads, stripAgenticThreadFields } from "../utils/agenticThreads";
 import { FLOW_LEAVE_PROMPT, useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
+import { LIVE_HOME, intakePathFor } from "../utils/workMode";
 
 const REFERENCE_SIDEBAR_VIEWPORT_STYLE = {
   alignSelf: "stretch",
@@ -139,7 +140,7 @@ export default function AgenticFlowPage() {
         subCommentRounds: agenticSubCommentRounds,
       });
     }
-    navigate("/");
+    navigate(intakePathFor(session.workSlot));
   }, [agenticState, agenticStage, agenticMaxRounds, agenticSubCommentRounds, session, navigate]);
 
   const allowHistoryLeave = useFlowHistoryGuard({ enabled: true, onLeave: leaveToIntake });
@@ -292,7 +293,7 @@ export default function AgenticFlowPage() {
     session.clearPendingAgenticRestore();
     session.resetIntake();
     allowHistoryLeave();
-    navigate("/");
+    navigate(LIVE_HOME);
   };
 
   return (

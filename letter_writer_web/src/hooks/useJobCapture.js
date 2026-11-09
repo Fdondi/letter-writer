@@ -37,6 +37,7 @@ function clearStoredCaptureId() {
 export function useJobCapture({
   checkingAuth,
   isAuthenticated,
+  enabled = true,
   applyCapturePayload,
   setExtracting,
   setCaptureImporting,
@@ -52,6 +53,8 @@ export function useJobCapture({
     const captureId = readCaptureId(location.search);
     if (!captureId) return undefined;
     if (!isAuthenticated) return undefined;
+    // The id stays in sessionStorage until the live route is entered (possibly after a reload).
+    if (!enabled) return undefined;
     if (startedRef.current === captureId) return undefined;
     startedRef.current = captureId;
 
@@ -88,7 +91,7 @@ export function useJobCapture({
         applyCapturePayload?.(result.data);
         clearStoredCaptureId();
         if (location.search.includes("capture=")) {
-          navigate("/", { replace: true });
+          navigate("/write", { replace: true });
         }
         showNotification(
           result.data?.synthetic
@@ -115,6 +118,7 @@ export function useJobCapture({
   }, [
     checkingAuth,
     isAuthenticated,
+    enabled,
     location.search,
     applyCapturePayload,
     setExtracting,

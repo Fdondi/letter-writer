@@ -29,8 +29,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onEach
@@ -56,7 +59,12 @@ import java.util.UUID
  * Every model call runs inside a cost phase whose usage is queued for BigQuery
  * (`costs.recordPhase`) even when the call fails.
  */
-class VendorFlowEngine(private val graph: AppGraph, private val store: WorkSessionStore) {
+class VendorFlowEngine(
+    private val graph: AppGraph,
+    val store: WorkSessionStore,
+    /** Batch engine only: the letters of pipeline jobs that are not open ([openOpportunity]). */
+    private val stash: BatchStash? = null,
+) {
     /** Errors from actions that have no place in the session (item edits, snapshots, cost queueing). */
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -1054,17 +1062,31 @@ class VendorFlowEngine(private val graph: AppGraph, private val store: WorkSessi
 
     // ---- desktop pipeline ----
 
+    /** Pipeline jobs with a letter on this phone: the open one and the parked ones. */
+    val jobsInProgress: Flow<Set<String>> =
+        if (stash == null) session.map { setOfNotNull(it?.opportunityId) }
+        else combine(session, stash.ids) { s, parked -> parked + setOfNotNull(s?.opportunityId) }
+
     /**
-     * Replaces the letter in progress with the drafts the desktop pipeline stored for [opportunity]
-     * (`state/session`), so they open in the Letters and Final tabs.
+     * Opens [opportunity]'s letter so it shows in the Letters and Final tabs. The letter open now
+     * (another job's) is parked in the stash, and this job's own parked letter comes back; the first
+     * time, or with [reload], it is built from the drafts the desktop stored (`state/session`).
      */
-    suspend fun openOpportunity(opportunity: Opportunity): WorkSession {
-        val sub = graph.auth.requireUser().sub
-        val state = graph.opportunities.loadSession(sub, opportunity.id)
-            ?: throw IllegalStateException("The desktop has not stored drafts for this job yet.")
-        val session = PipelineSession.toWorkSession(opportunity, state)
-        if (session.vendors.isEmpty()) throw IllegalStateException("The desktop stored no drafts for this job.")
+    suspend fun openOpportunity(opportunity: Opportunity, reload: Boolean = false): WorkSession {
+        val current = store.current()
+        if (!reload && current?.opportunityId == opportunity.id) return current
+        val parked = if (reload) null else stash?.load(opportunity.id)
+        val session = parked ?: run {
+            val sub = graph.auth.requireUser().sub
+            val state = graph.opportunities.loadSession(sub, opportunity.id)
+                ?: throw IllegalStateException("The desktop has not stored drafts for this job yet.")
+            PipelineSession.toWorkSession(opportunity, state).also {
+                if (it.vendors.isEmpty()) throw IllegalStateException("The desktop stored no drafts for this job.")
+            }
+        }
+        if (current?.opportunityId != null && current.opportunityId != opportunity.id) stash?.save(current)
         store.update { session }
+        stash?.delete(opportunity.id)
         return session
     }
 

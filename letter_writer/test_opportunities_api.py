@@ -8,6 +8,7 @@ from letter_writer import firestore_store
 from letter_writer import opportunity_store as ops
 from letter_writer.tests.fake_llm import patch_everywhere
 from letter_writer_server.api import opportunities as api
+from letter_writer_server.core import work_slots
 from letter_writer_server.core.session import Session, get_session
 from letter_writer_server.main import app
 
@@ -295,3 +296,69 @@ def test_saving_the_letter_of_an_opened_job_marks_it_done(env):
     # Later saves of the same letter, and letters not from a job, change nothing.
     assert api.finish_session_opportunity(session, USER, "doc-9") == {}
     assert store.get(opp_id)["document_id"] == "doc-9"
+
+
+@pytest.fixture
+def slots_env(env, tmp_path, monkeypatch):
+    """``env`` with parked session files in a temporary folder."""
+    from letter_writer_server.core import session as session_module
+
+    monkeypatch.setattr(session_module, "SESSION_STORAGE_DIR", tmp_path)
+    return env
+
+
+def test_opening_a_job_parks_the_new_letter_and_each_job_keeps_its_own_work(slots_env):
+    client, session, store = slots_env
+    session["job_text"] = "Live posting"
+    live_key = session.session_key
+    assert client.get("/api/phases/mode/").json()["mode"] == work_slots.LIVE
+    opp_id = _ready_job(store, with_cv_in_state=False)
+
+    body = client.post(f"/api/opportunities/{opp_id}/open/").json()
+    assert body["resumed"] is False and body["session_state"]["vendors"]["openai"]["final_letter"] == "F"
+    assert session.session_key != live_key and session["job_text"] == "Posting"
+    assert session["cv_text"] == "LIVE CV"
+    mode = client.get("/api/phases/mode/").json()
+    assert mode["mode"] == work_slots.BATCH and mode["slot"] == work_slots.batch_slot(opp_id)
+    assert mode["live"]["in_progress"] is True
+    assert client.get("/api/opportunities/").json()["opportunities"][0]["in_progress"] is True
+    session["vendors"] = {"openai": {**session["vendors"]["openai"], "final_letter": "Edited here"}}
+
+    # Back to the new letter: it comes back as it was, the job's drafts are not in it.
+    res = client.post("/api/phases/mode/", json={"mode": "live"}).json()
+    assert res["changed"] is True and res["resumed"] is True and res["slot"] == work_slots.LIVE
+    assert session.session_key == live_key and session["job_text"] == "Live posting"
+    assert "vendors" not in session and api.SESSION_OPPORTUNITY_KEY not in session
+    assert client.post("/api/phases/mode/", json={"mode": "live"}).json()["changed"] is False
+
+    # Opening the job again resumes its edits instead of replacing them with the desktop's drafts.
+    assert client.post(f"/api/opportunities/{opp_id}/open/").json()["resumed"] is True
+    assert session["vendors"]["openai"]["final_letter"] == "Edited here"
+    assert client.post(f"/api/opportunities/{opp_id}/open/").json()["resumed"] is True
+    # Unless asked to reload them.
+    assert client.post(f"/api/opportunities/{opp_id}/open/", json={"reload": True}).json()["resumed"] is False
+    assert session["vendors"]["openai"]["final_letter"] == "F"
+
+
+def test_the_batch_route_starts_empty_and_clearing_keeps_the_parked_letter(slots_env):
+    client, session, _ = slots_env
+    session["job_text"] = "Live posting"
+    res = client.post("/api/phases/mode/", json={"mode": "batch"}).json()
+    assert res["changed"] is True and res["resumed"] is False and res["slot"] == work_slots.BATCH
+    assert "job_text" not in session and session["user"]["id"] == USER
+    client.post("/api/phases/clear/")
+    assert session[work_slots.SLOT_KEY] == work_slots.BATCH and work_slots.LIVE in session[work_slots.SLOTS_KEY]
+    assert client.post("/api/phases/mode/", json={"mode": "live"}).json()["resumed"] is True
+    assert session["job_text"] == "Live posting"
+    assert client.post("/api/phases/mode/", json={"mode": "elsewhere"}).status_code == 400
+
+
+def test_parked_work_of_another_user_is_not_resumed(slots_env):
+    _, session, _ = slots_env
+    from letter_writer_server.core.session import save_session_to_storage
+
+    save_session_to_storage("foreign", {"user": {"id": "someone-else"}, "job_text": "Theirs"})
+    session[work_slots.SLOT_KEY] = work_slots.BATCH
+    session[work_slots.SLOTS_KEY] = {work_slots.LIVE: "foreign"}
+    assert work_slots.switch_slot(session, work_slots.LIVE) is False
+    assert "job_text" not in session and session.session_key != "foreign"

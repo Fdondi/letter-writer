@@ -1,17 +1,10 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter } from "react-router-dom";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { LanguageProvider } from "./contexts/LanguageContext.jsx";
-import { JobSessionProvider } from "./contexts/JobSessionContext.jsx";
-import AppLayout from "./layouts/AppLayout.jsx";
-import IntakePage from "./pages/IntakePage.jsx";
-import VendorFlowPage from "./pages/VendorFlowPage.jsx";
-import AgenticFlowPage from "./pages/AgenticFlowPage.jsx";
-import AutocompleteFlowPage from "./pages/AutocompleteFlowPage.jsx";
-import ParagraphFlowPage from "./pages/ParagraphFlowPage.jsx";
-import JobsPage from "./pages/JobsPage.jsx";
+import AppRoutes from "./AppRoutes.jsx";
 import { setupApiNotifications } from "./utils/apiNotifications";
 import "./critical-theme.css";
 
@@ -37,23 +30,7 @@ createRoot(rootEl).render(
   <BrowserRouter>
     <DndProvider backend={HTML5Backend}>
       <LanguageProvider>
-        <Routes>
-          <Route
-            element={
-              <JobSessionProvider>
-                <AppLayout />
-              </JobSessionProvider>
-            }
-          >
-            <Route path="/" element={<IntakePage />} />
-            <Route path="/flows/vendors" element={<VendorFlowPage />} />
-            <Route path="/flows/agentic" element={<AgenticFlowPage />} />
-            <Route path="/flows/autocomplete" element={<AutocompleteFlowPage />} />
-            <Route path="/flows/paragraph" element={<ParagraphFlowPage />} />
-            <Route path="/opportunities" element={<JobsPage />} />
-          </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <AppRoutes />
       </LanguageProvider>
     </DndProvider>
   </BrowserRouter>

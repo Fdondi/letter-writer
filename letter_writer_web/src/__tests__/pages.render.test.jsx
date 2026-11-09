@@ -12,13 +12,7 @@ import { TestBackend } from "react-dnd-test-backend";
 import { LanguageProvider } from "../contexts/LanguageContext";
 import { JobSessionProvider } from "../contexts/JobSessionContext";
 import { AllTestProviders, createDefaultLetterTabsProps, getSaveCopyButton } from "../utils/__tests__/testUtils";
-import AppLayout from "../layouts/AppLayout";
-import IntakePage from "../pages/IntakePage";
-import VendorFlowPage from "../pages/VendorFlowPage";
-import AgenticFlowPage from "../pages/AgenticFlowPage";
-import AutocompleteFlowPage from "../pages/AutocompleteFlowPage";
-import ParagraphFlowPage from "../pages/ParagraphFlowPage";
-import JobsPage from "../pages/JobsPage";
+import AppRoutes from "../AppRoutes";
 import LetterTabs from "../components/LetterTabs";
 import PhaseFlow from "../components/PhaseFlow";
 import AgenticFlow from "../components/AgenticFlow";
@@ -56,23 +50,7 @@ function renderApp(initialPath = "/") {
     <MemoryRouter initialEntries={[initialPath]}>
       <DndProvider backend={TestBackend}>
         <LanguageProvider>
-          <Routes>
-            <Route
-              element={
-                <JobSessionProvider>
-                  <AppLayout />
-                </JobSessionProvider>
-              }
-            >
-              <Route path="/" element={<IntakePage />} />
-              <Route path="/flows/vendors" element={<VendorFlowPage />} />
-              <Route path="/flows/agentic" element={<AgenticFlowPage />} />
-              <Route path="/flows/autocomplete" element={<AutocompleteFlowPage />} />
-              <Route path="/flows/paragraph" element={<ParagraphFlowPage />} />
-              <Route path="/opportunities" element={<JobsPage />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <AppRoutes />
         </LanguageProvider>
       </DndProvider>
     </MemoryRouter>
@@ -89,9 +67,12 @@ function jsonResponse(body, { ok = true, status = 200 } = {}) {
   });
 }
 
-function installFetchMock({ authenticated = true } = {}) {
+function installFetchMock({ authenticated = true, slot = "live" } = {}) {
   global.fetch = jest.fn((input) => {
     const url = typeof input === "string" ? input : input?.url ?? "";
+    if (String(url).includes("/api/phases/mode/")) {
+      return jsonResponse({ status: "ok", slot, mode: slot.split(":")[0], live: { in_progress: false } });
+    }
     if (String(url).includes("app-version.txt")) {
       return Promise.resolve({ ok: true, text: () => Promise.resolve("1.0.0 - Test stub") });
     }
@@ -221,7 +202,16 @@ describe("pages render smoke (build gate)", () => {
     {
       path: "/",
       assert: async () => {
-        expect(screen.getByRole("button", { name: /Start autocomplete/i })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /New letter/i })).toBeInTheDocument();
+        const stages = screen.getByRole("navigation", { name: "Pipeline stages" });
+        expect(await within(stages).findByRole("button", { name: /Ready\s*1/ })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /Start vendor flow/i })).not.toBeInTheDocument();
+      },
+    },
+    {
+      path: "/write",
+      assert: async () => {
+        expect(await screen.findByRole("button", { name: /Start autocomplete/i })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: /Start vendor flow/i })).toBeInTheDocument();
       },
     },
@@ -244,10 +234,21 @@ describe("pages render smoke (build gate)", () => {
       },
     },
     {
-      path: "/opportunities",
+      path: "/jobs/ready",
+      slot: "batch",
       assert: async () => {
         expect(await screen.findByText("Senior Engineer")).toBeInTheDocument();
-        expect(screen.getByRole("tab", { name: /Ready \(1\)/ })).toHaveAttribute("aria-selected", "true");
+        expect(screen.getByRole("heading", { name: "Ready (1)" })).toBeInTheDocument();
+        expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+      },
+    },
+    {
+      // Old links land on the stage of the job (here the first with work).
+      path: "/opportunities",
+      slot: "batch",
+      assert: async () => {
+        expect(await screen.findByText("Senior Engineer")).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "Ready (1)" })).toBeInTheDocument();
       },
     },
     {
@@ -259,7 +260,8 @@ describe("pages render smoke (build gate)", () => {
     },
   ];
 
-  it.each(routes)("App route $path renders", async ({ path, assert }) => {
+  it.each(routes)("App route $path renders", async ({ path, slot, assert }) => {
+    if (slot) installFetchMock({ authenticated: true, slot });
     renderApp(path);
     await waitForAuthenticatedApp();
     await assert();

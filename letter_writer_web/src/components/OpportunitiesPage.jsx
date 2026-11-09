@@ -252,9 +252,22 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
               {status === "failed" ? "Retry" : "Draft again"}
             </button>
           )}
-          {status === "ready" && (
+          {(status === "ready" || opp.in_progress) && (
             <button type="button" disabled={busy} style={buttonStyle(true, busy)} onClick={() => onAction("open", opp)}>
-              Craft letter
+              {opp.in_progress ? "Continue letter" : "Craft letter"}
+            </button>
+          )}
+          {opp.in_progress && (
+            <button
+              type="button"
+              disabled={busy}
+              style={buttonStyle(false, busy)}
+              title="Discard the work on this letter here and load the desktop's drafts again"
+              onClick={() => {
+                if (window.confirm("Discard your work on this letter and load the desktop's drafts again?")) onAction("reload", opp);
+              }}
+            >
+              Reload drafts
             </button>
           )}
         </div>
@@ -358,15 +371,12 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
   );
 }
 
-export default function OpportunitiesPage({ onOpened = null, highlightId = null }) {
+/** The user's jobs from `/api/opportunities/`, with per-stage counts. */
+export function useOpportunities() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(null);
-  const [notice, setNotice] = useState(null);
-  const [busyId, setBusyId] = useState(null);
-  const [tab, setTab] = useState(null);
-  const [manualUrl, setManualUrl] = useState("");
-  const [manualText, setManualText] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -383,6 +393,7 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null 
       setError(e?.message || "Failed to list jobs");
     } finally {
       setLoading(false);
+      setLoaded(true);
     }
   }, []);
 
@@ -396,26 +407,109 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null 
     return out;
   }, [items]);
 
-  // Start on the highlighted job's tab, else on the first tab with work in it.
+  return { items, setItems, loading, loaded, error, setError, load, counts };
+}
+
+/** The stage a job list opens on: the highlighted job's, else the first with work in it. */
+export function defaultStage(items, counts, highlightId = null) {
+  const highlighted = highlightId && items.find((o) => o.id === highlightId);
+  if (highlighted) return tabForStatus(highlighted.status);
+  return (TABS.find((t) => !["applied", "skipped", "archived"].includes(t.key) && counts[t.key] > 0) || TABS[0]).key;
+}
+
+/** A job by hand: a link, optionally with the posting text (without it, it waits for its text). */
+export function AddJobForm({ onAdded = null }) {
+  const [manualUrl, setManualUrl] = useState("");
+  const [manualText, setManualText] = useState("");
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  const addManual = async () => {
+    if (!manualUrl.trim() && !manualText.trim()) return;
+    setError(null);
+    try {
+      const result = await fetchWithHeartbeat("/api/opportunities/manual/", {
+        method: "POST",
+        body: JSON.stringify({ url: manualUrl.trim(), text: manualText.trim() }),
+      });
+      const payload = result?.data || result;
+      setNotice(payload?.message || "Saved.");
+      setManualUrl("");
+      setManualText("");
+      await onAdded?.();
+    } catch (e) {
+      setError(e?.message || "Failed to add the job");
+    }
+  };
+
+  return (
+    <details style={{ marginTop: 20 }}>
+      <summary style={{ cursor: "pointer" }}>Add a job by hand</summary>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+        <input
+          aria-label="Job link"
+          value={manualUrl}
+          onChange={(e) => setManualUrl(e.target.value)}
+          placeholder="https://…"
+          style={{ fontSize: 14, padding: 6 }}
+        />
+        <textarea
+          aria-label="Job posting text"
+          value={manualText}
+          onChange={(e) => setManualText(e.target.value)}
+          rows={5}
+          placeholder="Posting text (optional; without it the job waits for its text)"
+          style={{ fontSize: 14 }}
+        />
+        <div>
+          <button type="button" style={buttonStyle(true)} onClick={addManual}>
+            Add
+          </button>
+        </div>
+        {error && (
+          <div role="alert" style={{ color: "var(--error-text, #b91c1c)" }}>
+            {error}
+          </div>
+        )}
+        {notice && <div style={{ opacity: 0.85 }}>{notice}</div>}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * The jobs of one pipeline stage (`stage`), or every stage behind tabs when `stage` is not given.
+ * `onOpened(sessionState, sessionId, opportunity, resumed)` runs once a job's letter is the session.
+ */
+export default function OpportunitiesPage({ onOpened = null, highlightId = null, stage = undefined, onHome = null }) {
+  const { items, loading, error, setError, load, counts } = useOpportunities();
+  const [notice, setNotice] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const [tab, setTab] = useState(null);
+  const singleStage = stage !== undefined && stage !== null;
+
   const activeTab = useMemo(() => {
+    if (singleStage) return stage;
     if (tab) return tab;
-    const highlighted = highlightId && items.find((o) => o.id === highlightId);
-    if (highlighted) return tabForStatus(highlighted.status);
-    return (TABS.find((t) => !["applied", "skipped", "archived"].includes(t.key) && counts[t.key] > 0) || TABS[0]).key;
-  }, [tab, highlightId, items, counts]);
+    return defaultStage(items, counts, highlightId);
+  }, [singleStage, stage, tab, highlightId, items, counts]);
 
   const visible = items.filter((o) => (TABS.find((t) => t.key === activeTab)?.statuses || []).includes(o.status));
+  const stageLabel = TABS.find((t) => t.key === activeTab)?.label || "Jobs";
 
   const onAction = async (action, opp, extra = {}) => {
     setBusyId(opp.id);
     setError(null);
     setNotice(null);
     try {
-      if (action === "open") {
-        const result = await fetchWithHeartbeat(`/api/opportunities/${opp.id}/open/`, { method: "POST" });
+      if (action === "open" || action === "reload") {
+        const result = await fetchWithHeartbeat(`/api/opportunities/${opp.id}/open/`, {
+          method: "POST",
+          body: JSON.stringify({ reload: action === "reload" }),
+        });
         const payload = result?.data || result;
         if (typeof onOpened === "function") {
-          onOpened(payload.session_state || {}, payload.session_id || null, payload.opportunity || opp);
+          onOpened(payload.session_state || {}, payload.session_id || null, payload.opportunity || opp, Boolean(payload.resumed));
         }
         return;
       }
@@ -443,50 +537,41 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null 
     }
   };
 
-  const addManual = async () => {
-    if (!manualUrl.trim() && !manualText.trim()) return;
-    setError(null);
-    try {
-      const result = await fetchWithHeartbeat("/api/opportunities/manual/", {
-        method: "POST",
-        body: JSON.stringify({ url: manualUrl.trim(), text: manualText.trim() }),
-      });
-      const payload = result?.data || result;
-      setNotice(payload?.message || "Saved.");
-      setManualUrl("");
-      setManualText("");
-      await load();
-    } catch (e) {
-      setError(e?.message || "Failed to add the job");
-    }
-  };
-
   return (
     <div style={{ maxWidth: 900, width: "100%", margin: "0 auto", overflowY: "auto", minHeight: 0 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
-        <h2 style={{ margin: 0 }}>Jobs</h2>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          {typeof onHome === "function" && (
+            <button type="button" onClick={onHome} style={buttonStyle(false)}>
+              ← Home
+            </button>
+          )}
+          <h2 style={{ margin: 0 }}>{singleStage ? `${stageLabel} (${counts[activeTab] || 0})` : "Jobs"}</h2>
+        </div>
         <button type="button" onClick={load} disabled={loading} style={buttonStyle(true, loading)}>
           {loading ? "Refreshing…" : "Refresh"}
         </button>
       </div>
 
-      <div role="tablist" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            role="tab"
-            type="button"
-            aria-selected={activeTab === t.key}
-            onClick={() => setTab(t.key)}
-            style={{
-              ...buttonStyle(activeTab === t.key),
-              fontWeight: activeTab === t.key ? 600 : 400,
-            }}
-          >
-            {t.label} ({counts[t.key] || 0})
-          </button>
-        ))}
-      </div>
+      {!singleStage && (
+        <div role="tablist" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              role="tab"
+              type="button"
+              aria-selected={activeTab === t.key}
+              onClick={() => setTab(t.key)}
+              style={{
+                ...buttonStyle(activeTab === t.key),
+                fontWeight: activeTab === t.key ? 600 : 400,
+              }}
+            >
+              {t.label} ({counts[t.key] || 0})
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div role="alert" style={{ marginBottom: 10, color: "var(--error-text, #b91c1c)" }}>
@@ -500,31 +585,7 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null 
         <OpportunityCard key={opp.id} opp={opp} highlighted={opp.id === highlightId} busy={busyId === opp.id} onAction={onAction} />
       ))}
 
-      <details style={{ marginTop: 20 }}>
-        <summary style={{ cursor: "pointer" }}>Add a job by hand</summary>
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
-          <input
-            aria-label="Job link"
-            value={manualUrl}
-            onChange={(e) => setManualUrl(e.target.value)}
-            placeholder="https://…"
-            style={{ fontSize: 14, padding: 6 }}
-          />
-          <textarea
-            aria-label="Job posting text"
-            value={manualText}
-            onChange={(e) => setManualText(e.target.value)}
-            rows={5}
-            placeholder="Posting text (optional; without it the job waits for its text)"
-            style={{ fontSize: 14 }}
-          />
-          <div>
-            <button type="button" style={buttonStyle(true)} onClick={addManual}>
-              Add
-            </button>
-          </div>
-        </div>
-      </details>
+      {(!singleStage || activeTab === "proposed" || activeTab === "waiting") && <AddJobForm onAdded={load} />}
     </div>
   );
 }

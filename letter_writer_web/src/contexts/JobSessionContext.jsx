@@ -19,6 +19,15 @@ import { useSessionRehydration } from "../hooks/useSessionRehydration";
 import { useJobCapture } from "../hooks/useJobCapture";
 import { applyRestoredSessionState } from "../utils/applySessionRestore";
 import { applyExtractionPayload } from "../utils/applyExtractionPayload";
+import {
+  BATCH_HOME,
+  LIVE,
+  fetchWorkMode,
+  modeOfSlot,
+  openOpportunityLetter,
+  postWorkMode,
+  reloadInto,
+} from "../utils/workMode";
 
 function generateColors(vendors) {
   const step = 360 / vendors.length;
@@ -198,6 +207,11 @@ export function JobSessionProvider({ children }) {
   const [pendingVendorRestore, setPendingVendorRestore] = useState(null);
   const [pendingAgenticRestore, setPendingAgenticRestore] = useState(null);
   const [pendingParagraphRestore, setPendingParagraphRestore] = useState(null);
+
+  // Live (new letter) or batch (pipeline job) route: the server's slot, null until asked.
+  const [workSlot, setWorkSlot] = useState(null);
+  // The new letter in progress (company/title), shown on the home page.
+  const [liveSummary, setLiveSummary] = useState(null);
 
   // Refs
   const latestFormSnapshotRef = useRef(null);
@@ -436,6 +450,8 @@ export function JobSessionProvider({ children }) {
   useJobCapture({
     checkingAuth,
     isAuthenticated,
+    // A capture fills the new letter's intake, so it waits until the session is the live one.
+    enabled: workSlot !== null && modeOfSlot(workSlot) === LIVE,
     applyCapturePayload,
     setExtracting,
     setCaptureImporting,
@@ -599,6 +615,56 @@ export function JobSessionProvider({ children }) {
     setAssemblyHighlightCtx({ competenceCounts: {}, finalAssemblyTextNormalized: "" });
     return newId;
   }, [buildJobSessionPayload]);
+
+  const refreshWorkMode = useCallback(async () => {
+    const payload = await fetchWorkMode();
+    setWorkSlot(payload.slot || LIVE);
+    setLiveSummary(payload.live || null);
+    return payload;
+  }, []);
+
+  // Which route the server session is on decides where a letter's "back" goes (utils/workMode.js).
+  useEffect(() => {
+    if (checkingAuth || !isAuthenticated) return;
+    refreshWorkMode().catch((e) => console.warn("Could not read the current mode:", e));
+  }, [checkingAuth, isAuthenticated, refreshWorkMode]);
+
+  /**
+   * Enter the live or batch route. When the server session is on the other route, the intake typed
+   * here is saved into it first, the server parks it, and the page reloads into `path` with the
+   * target route's own work (or a pristine page). Resolves true when that reload was started.
+   */
+  const enterWorkMode = useCallback(
+    async (mode, path) => {
+      const current = await refreshWorkMode();
+      const currentMode = modeOfSlot(current.slot);
+      if (currentMode === mode) return false;
+      if (currentMode === LIVE && hasUnsavedComposeInput) await ensurePhaseSessionReady();
+      const result = await postWorkMode(mode);
+      reloadInto(path, { notice: result?.resumed ? "Restored the letter you were writing" : null });
+      return true;
+    },
+    [refreshWorkMode, hasUnsavedComposeInput, ensurePhaseSessionReady]
+  );
+
+  /**
+   * Open a pipeline job's letter in its own slot (its earlier work, else the desktop's drafts;
+   * `reload` forces the drafts) and reload into it. Unsent new-letter intake is saved first.
+   */
+  const openPipelineLetter = useCallback(
+    async (opportunityId, { reload = false } = {}) => {
+      const current = await refreshWorkMode();
+      if (modeOfSlot(current.slot) === LIVE && hasUnsavedComposeInput) await ensurePhaseSessionReady();
+      const payload = await openOpportunityLetter(opportunityId, { reload });
+      const title = payload?.opportunity?.title || "the job";
+      reloadInto(`${BATCH_HOME}/ready`, {
+        openLetter: true,
+        forceAssembly: true,
+        notice: payload?.resumed ? `Continuing the letter for ${title}` : `Opened the drafts for ${title}`,
+      });
+    },
+    [refreshWorkMode, hasUnsavedComposeInput, ensurePhaseSessionReady]
+  );
 
   const handleJobTextLanguageChange = useCallback(async (code) => {
     if (code === "source") {
@@ -1213,6 +1279,12 @@ export function JobSessionProvider({ children }) {
     applyBackupRestore,
     rememberVendorFlow,
     rememberAgenticFlow,
+    // Live / batch route
+    workSlot,
+    liveSummary,
+    refreshWorkMode,
+    enterWorkMode,
+    openPipelineLetter,
     // Refs
     latestFormSnapshotRef,
     competencesScrollRef,

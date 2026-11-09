@@ -21,13 +21,14 @@ from letter_writer.headless import latest_cv_text
 from letter_writer.session_store import log_user_input_event, set_current_request
 from letter_writer_server.core.harness import get_fixtures_dir, is_harness_mode
 from letter_writer_server.core.session import Session, get_session, require_auth
+from letter_writer_server.core import work_slots
 from letter_writer_server.core.session_backup import apply_backup_to_session_dict
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 logger = logging.getLogger(__name__)
 
 # Session key naming the opportunity the open letter came from; saving the letter marks it done.
-SESSION_OPPORTUNITY_KEY = "opportunity_id"
+SESSION_OPPORTUNITY_KEY = work_slots.OPPORTUNITY_KEY
 
 _store: Optional[ops.OpportunityStore] = None
 _harness_store: Optional["HarnessOpportunityStore"] = None
@@ -161,7 +162,8 @@ class ReenableRequest(BaseModel):
 def list_opportunities(status: Optional[str] = None, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
     statuses = [s.strip() for s in (status or "").split(",") if s.strip()] or None
     items = store.list_for_user(_user_id(session), statuses)
-    return {"status": "ok", "opportunities": [serialize(o) for o in items]}
+    in_progress = work_slots.opportunities_in_progress(session)
+    return {"status": "ok", "opportunities": [{**serialize(o), "in_progress": o.get("id") in in_progress} for o in items]}
 
 
 @router.get("/{opp_id}/")
@@ -268,11 +270,32 @@ def attach_capture(opp_id: str, data: CaptureRequest, session: Session = Depends
     return {"status": "ok", "id": opp_id, "opportunity_status": status, "message": message}
 
 
+class OpenRequest(BaseModel):
+    """``reload`` drops the work done on this job here and loads the desktop's drafts again."""
+
+    reload: bool = False
+
+
+def _response_state(session: Session) -> Dict[str, Any]:
+    return {k: v for k, v in session.items() if k not in ("cv_text", "user", "auth_time", work_slots.SLOTS_KEY)}
+
+
 @router.post("/{opp_id}/open/")
-def open_opportunity(opp_id: str, request: Request, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
-    """Load the drafted session into the cookie session (like a backup restore) and return it,
-    without ``cv_text``."""
+def open_opportunity(
+    opp_id: str,
+    request: Request,
+    data: Optional[OpenRequest] = None,
+    session: Session = Depends(get_session),
+    store: ops.OpportunityStore = Depends(get_store),
+):
+    """Make this job's letter the cookie session and return it, without ``cv_text``.
+
+    Each job has its own slot (``work_slots``): the work in progress (a new letter or another job)
+    is parked, and the job's own earlier work comes back. The first time, or with ``reload``, the
+    desktop's drafts are loaded into a fresh session, like a backup restore.
+    """
     set_current_request(request)
+    reload = bool(data and data.reload)
     user_id = _user_id(session)
     try:
         opp = store.get(opp_id, user_id)
@@ -283,7 +306,20 @@ def open_opportunity(opp_id: str, request: Request, session: Session = Depends(g
     state = store.load_state(opp_id, user_id)
     if not state:
         raise HTTPException(status_code=409, detail=f"No drafts yet: this job is '{opp.get('status')}'.")
-    log_user_input_event("opportunities.open", {"opportunity_id": opp_id})
+    log_user_input_event("opportunities.open", {"opportunity_id": opp_id, "reload": reload})
+    target = work_slots.batch_slot(opp_id)
+    if work_slots.current_slot(session) == target and not reload:
+        resumed = True
+    else:
+        resumed = work_slots.switch_slot(session, target, resume=not reload)
+    if resumed:
+        return {
+            "status": "ok",
+            "session_id": session.session_key,
+            "opportunity": serialize(opp),
+            "session_state": _response_state(session),
+            "resumed": True,
+        }
     envelope = {"user_id": opp.get("user_id"), "session": {k: v for k, v in state.items() if k != "cv_text"}}
     try:
         session_state = apply_backup_to_session_dict(session, envelope, user_id)
@@ -304,6 +340,7 @@ def open_opportunity(opp_id: str, request: Request, session: Session = Depends(g
         "session_id": session.session_key,
         "opportunity": serialize(opp),
         "session_state": response_state,
+        "resumed": False,
     }
 
 

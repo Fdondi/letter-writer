@@ -27,7 +27,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,7 +44,6 @@ import io.github.fdondi.letterwriter.ui.common.SectionCard
 import io.github.fdondi.letterwriter.ui.common.WarningList
 import io.github.fdondi.letterwriter.ui.common.formatDollars
 import io.github.fdondi.letterwriter.ui.intake.sendToPipeline
-import io.github.fdondi.letterwriter.ui.write.WriteTab
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -55,8 +53,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** Tabs over `opportunities.status`, in the order a job moves through them. */
-private enum class PipelineTab(val title: String, val statuses: Set<OpportunityStatus>) {
+/** Stages over `opportunities.status`, in the order a job moves through them; [quiet] ones need nothing from the user. */
+enum class JobStage(val title: String, val statuses: Set<OpportunityStatus>, val quiet: Boolean = false) {
     REVIEW("To review", setOf(OpportunityStatus.PROPOSED)),
     NEEDS_TEXT("Needs text", setOf(OpportunityStatus.APPROVED)),
     QUEUED("Queued", setOf(OpportunityStatus.CAPTURED)),
@@ -64,13 +62,30 @@ private enum class PipelineTab(val title: String, val statuses: Set<OpportunityS
     RUNNING("Running", setOf(OpportunityStatus.DRAFTING)),
     READY("Ready", setOf(OpportunityStatus.READY)),
     FAILED("Failed", setOf(OpportunityStatus.FAILED)),
-    ARCHIVE("Done", setOf(OpportunityStatus.DONE, OpportunityStatus.APPLIED, OpportunityStatus.SKIPPED, OpportunityStatus.ARCHIVED, OpportunityStatus.UNKNOWN)),
+    ARCHIVE("Done", setOf(OpportunityStatus.DONE, OpportunityStatus.APPLIED, OpportunityStatus.SKIPPED, OpportunityStatus.ARCHIVED, OpportunityStatus.UNKNOWN), quiet = true),
+    ;
+
+    companion object {
+        fun of(status: OpportunityStatus): JobStage = entries.firstOrNull { status in it.statuses } ?: ARCHIVE
+    }
 }
 
-private sealed interface Load {
-    data object Loading : Load
-    data class Loaded(val jobs: List<Opportunity>) : Load
-    data class Failed(val message: String) : Load
+sealed interface JobsLoad {
+    data object Loading : JobsLoad
+    data class Loaded(val jobs: List<Opportunity>) : JobsLoad
+    data class Failed(val message: String) : JobsLoad
+}
+
+/** The signed-in user's pipeline jobs, live from the store; [retry] re-subscribes after a failure. */
+@Composable
+fun rememberJobs(graph: AppGraph, sub: String, retry: Int): JobsLoad {
+    val jobsFlow: Flow<JobsLoad> = remember(sub, retry) {
+        graph.opportunities.observe(sub)
+            .map<List<Opportunity>, JobsLoad> { JobsLoad.Loaded(it) }
+            .catch { e -> emit(JobsLoad.Failed("Could not load the job pipeline: ${VendorFlowEngine.describe(e)}")) }
+    }
+    val load by jobsFlow.collectAsState(initial = JobsLoad.Loading)
+    return load
 }
 
 private val SKIP_REASONS = listOf("Not a fit", "Location", "Seniority", "Salary", "Company", "Already applied")
@@ -87,32 +102,31 @@ private val SKIPPABLE = setOf(
 )
 
 /**
- * The desktop pipeline's jobs (OPPORTUNITY_PIPELINE_PLAN.md): triage proposals, give approved
- * jobs their posting text, and open the drafts of ready ones as the letter in progress.
- * [onOpenLetter] switches to the Write screen at the given [WriteTab].
+ * One [stage] of the desktop pipeline's jobs (OPPORTUNITY_PIPELINE_PLAN.md): triage proposals,
+ * give approved jobs their posting text, and open the drafts of ready ones. [onOpenJob] opens a
+ * job's letter (its own, parked or new; `reload` takes the desktop's drafts again) and shows it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PipelineScreen(graph: AppGraph, onOpenLetter: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun PipelineScreen(
+    graph: AppGraph,
+    stage: JobStage,
+    onOpenJob: suspend (Opportunity, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val user by graph.auth.user.collectAsState()
     val sub = user?.sub ?: return
     var retry by remember { mutableIntStateOf(0) }
-    val jobsFlow: Flow<Load> = remember(sub, retry) {
-        graph.opportunities.observe(sub)
-            .map<List<Opportunity>, Load> { Load.Loaded(it) }
-            .catch { e -> emit(Load.Failed("Could not load the job pipeline: ${VendorFlowEngine.describe(e)}")) }
-    }
-    val load by jobsFlow.collectAsState(initial = Load.Loading)
-    val session by graph.flow.session.collectAsState()
+    val load = rememberJobs(graph, sub, retry)
+    val inProgress by graph.batchFlow.jobsInProgress.collectAsState(initial = emptySet())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var picked by rememberSaveable { mutableStateOf<PipelineTab?>(null) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     var skipping by remember { mutableStateOf<Opportunity?>(null) }
     var pasting by remember { mutableStateOf<Opportunity?>(null) }
-    var replacing by remember { mutableStateOf<Opportunity?>(null) }
+    var reloading by remember { mutableStateOf<Opportunity?>(null) }
 
     /** Runs [block] for job [id] with a busy row on its card; failures show above the list. */
     fun act(id: String, block: suspend () -> String?) {
@@ -131,55 +145,31 @@ fun PipelineScreen(graph: AppGraph, onOpenLetter: (Int) -> Unit, modifier: Modif
         }
     }
 
-    fun open(job: Opportunity) = act(job.id) {
-        graph.flow.openOpportunity(job)
-        // The paragraph review on the Final tab shows the questions next to the text they are about.
-        onOpenLetter(WriteTab.FINAL)
+    fun open(job: Opportunity, reload: Boolean) = act(job.id) {
+        onOpenJob(job, reload)
         null
     }
 
-    fun requestOpen(job: Opportunity) {
-        val current = session
-        when {
-            current == null -> open(job)
-            current.opportunityId == job.id -> onOpenLetter(WriteTab.FINAL)
-            else -> replacing = job
-        }
-    }
-
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            "Jobs the desktop proposes from your job alerts, and postings you send it. " +
-                "On its scheduled run the desktop rates new postings and drafts the best ones; " +
-                "their letters then appear under Ready.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        OutlinedButton(onClick = { adding = true }) { Text("Add a job") }
+        if (stage == JobStage.REVIEW || stage == JobStage.NEEDS_TEXT) {
+            OutlinedButton(onClick = { adding = true }) { Text("Add a job") }
+        }
         ErrorText(error)
         when (val l = load) {
-            Load.Loading -> BusyRow("Loading the job pipeline")
-            is Load.Failed -> {
+            JobsLoad.Loading -> BusyRow("Loading the job pipeline")
+            is JobsLoad.Failed -> {
                 ErrorText(l.message)
                 TextButton(onClick = { retry++ }) { Text("Try again") }
             }
-            is Load.Loaded -> {
-                val byTab = PipelineTab.entries.associateWith { t -> l.jobs.filter { it.status in t.statuses } }
-                val tab = picked ?: listOf(PipelineTab.READY, PipelineTab.RUNNING, PipelineTab.RATED, PipelineTab.REVIEW, PipelineTab.NEEDS_TEXT, PipelineTab.QUEUED)
-                    .firstOrNull { byTab.getValue(it).isNotEmpty() } ?: PipelineTab.READY
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (t in PipelineTab.entries) {
-                        val n = byTab.getValue(t).size
-                        FilterChip(selected = t == tab, onClick = { picked = t }, label = { Text(if (n > 0) "${t.title} · $n" else t.title) })
-                    }
-                }
-                val jobs = byTab.getValue(tab)
-                if (jobs.isEmpty()) Text(emptyText(tab), style = MaterialTheme.typography.bodyMedium)
+            is JobsLoad.Loaded -> {
+                val jobs = l.jobs.filter { it.status in stage.statuses }
+                if (jobs.isEmpty()) Text(emptyText(stage), style = MaterialTheme.typography.bodyMedium)
                 for (job in jobs) {
                     key(job.id) {
                         JobCard(
                             job = job,
                             busy = busyId == job.id,
-                            isCurrentLetter = session?.opportunityId == job.id,
+                            isCurrentLetter = job.id in inProgress,
                             onApprove = {
                                 act(job.id) { graph.opportunities.approve(sub, job.id).message }
                             },
@@ -203,8 +193,8 @@ fun PipelineScreen(graph: AppGraph, onOpenLetter: (Int) -> Unit, modifier: Modif
                                 }
                             },
                             onPaste = { pasting = job },
-                            onOpen = { requestOpen(job) },
-                            onReload = { replacing = job },
+                            onOpen = { open(job, reload = false) },
+                            onReload = { reloading = job },
                             onOpenLink = {
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(job.url))) }
                                     .onFailure { error = "Could not open the link: ${it.message}" }
@@ -252,37 +242,32 @@ fun PipelineScreen(graph: AppGraph, onOpenLetter: (Int) -> Unit, modifier: Modif
             },
         )
     }
-    replacing?.let { job ->
-        val reload = session?.opportunityId == job.id
+    // Only the explicit reload asks: opening a job never replaces another job's letter or the new letter.
+    reloading?.let { job ->
         AlertDialog(
-            onDismissRequest = { replacing = null },
-            title = { Text(if (reload) "Reload the drafts?" else "Replace the letter in progress?") },
-            text = {
-                Text(
-                    if (reload) "Your answers and edits to this job on the phone are replaced by the drafts stored by the desktop."
-                    else "Opening these drafts replaces the letter in progress on this phone. Letters already saved to Previous examples stay.",
-                )
-            },
+            onDismissRequest = { reloading = null },
+            title = { Text("Reload the drafts?") },
+            text = { Text("Your answers and edits to this job on the phone are replaced by the drafts stored by the desktop.") },
             confirmButton = {
                 TextButton(onClick = {
-                    replacing = null
-                    open(job)
-                }) { Text(if (reload) "Reload" else "Replace") }
+                    reloading = null
+                    open(job, reload = true)
+                }) { Text("Reload") }
             },
-            dismissButton = { TextButton(onClick = { replacing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { reloading = null }) { Text("Cancel") } },
         )
     }
 }
 
-private fun emptyText(tab: PipelineTab): String = when (tab) {
-    PipelineTab.REVIEW -> "No proposals. The desktop proposes jobs from your job-alert mail."
-    PipelineTab.NEEDS_TEXT -> "No approved job is waiting for its posting text."
-    PipelineTab.QUEUED -> "Nothing waits for the desktop."
-    PipelineTab.RATED -> "No rated jobs. The desktop rates new postings on its next run."
-    PipelineTab.RUNNING -> "The desktop is not drafting anything right now."
-    PipelineTab.READY -> "No drafts are ready yet."
-    PipelineTab.FAILED -> "Nothing failed."
-    PipelineTab.ARCHIVE -> "No finished, skipped or archived jobs."
+private fun emptyText(stage: JobStage): String = when (stage) {
+    JobStage.REVIEW -> "No proposals. The desktop proposes jobs from your job-alert mail."
+    JobStage.NEEDS_TEXT -> "No approved job is waiting for its posting text."
+    JobStage.QUEUED -> "Nothing waits for the desktop."
+    JobStage.RATED -> "No rated jobs. The desktop rates new postings on its next run."
+    JobStage.RUNNING -> "The desktop is not drafting anything right now."
+    JobStage.READY -> "No drafts are ready yet."
+    JobStage.FAILED -> "Nothing failed."
+    JobStage.ARCHIVE -> "No finished, skipped or archived jobs."
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -359,7 +344,7 @@ private fun JobCard(
                 OpportunityStatus.READY, OpportunityStatus.DONE, OpportunityStatus.APPLIED -> {
                     // Applications known only from mail have no drafts to open.
                     val hasDrafts = job.status == OpportunityStatus.READY || job.vendorsDone.isNotEmpty() || isCurrentLetter
-                    if (hasDrafts) Button(enabled = enabled, onClick = onOpen) { Text(if (isCurrentLetter) "Go to the letter" else "Open the drafts") }
+                    if (hasDrafts) Button(enabled = enabled, onClick = onOpen) { Text(if (isCurrentLetter) "Continue the letter" else "Open the drafts") }
                     if (isCurrentLetter) TextButton(enabled = enabled, onClick = onReload) { Text("Reload from the desktop") }
                     if (job.status == OpportunityStatus.READY) TextButton(enabled = enabled, onClick = onSkip) { Text("Skip") }
                 }
@@ -427,7 +412,7 @@ private fun formatTime(iso: String): String {
 }
 
 @Composable
-private fun TextDialog(title: String, hint: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+internal fun TextDialog(title: String, hint: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,

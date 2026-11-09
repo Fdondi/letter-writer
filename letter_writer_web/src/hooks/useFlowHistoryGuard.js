@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 export const FLOW_LEAVE_PROMPT =
-  "Go back to job details? This screen will close. Open the same flow again to bring the generated letters back.";
+  "Leave this letter? This screen will close. Open the same letter again to bring the generated letters back.";
 
 /**
  * Trackpad and browser Back fire popstate and unmount the flow immediately.
