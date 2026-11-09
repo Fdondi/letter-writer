@@ -252,12 +252,17 @@ const LW_PIPELINE = (() => {
       if (current !== PROPOSED && current !== SKIPPED) {
         return { ...base, action: "skip", status: current, message: "This job is already in the pipeline." };
       }
+      // A job that already has its posting text (an alert gave it) is queued, as the server's approve_target.
+      const hasText = Boolean(String(existing.capture?.text || "").trim());
+      const target = hasText ? CAPTURED : APPROVED;
       return {
         ...base,
         action: "update",
-        updateFields: { status: APPROVED, skip_reason: null, updated_at: now },
-        status: APPROVED,
-        message: "Approved. Paste the posting text when you have it.",
+        updateFields: { status: target, skip_reason: null, updated_at: now },
+        status: target,
+        message: hasText
+          ? "Approved. The posting text is already here, so the desktop drafts it on its next run."
+          : "Approved. Paste the posting text when you have it.",
       };
     }
     const updateFields = { status: CAPTURED, capture: cap, skip_reason: null, updated_at: now };

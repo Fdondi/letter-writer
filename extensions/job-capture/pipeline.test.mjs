@@ -126,6 +126,12 @@ test("planCapture: existing jobs follow the phone's rules", async () => {
     assert.equal(approved.updateFields.status, "approved");
     assert.deepEqual(Object.keys(approved.updateFields).sort(), ["skip_reason", "status", "updated_at"]);
     assert.equal(approved.message, "Approved. Paste the posting text when you have it.");
+
+    // ...but one that already has its posting text is queued for drafting, as on the server
+    const queued = await P.planCapture({ ...base, url: "https://example.com/job/1", text: "", existing: { status, capture: { text: "Posting" } } });
+    assert.equal(queued.updateFields.status, "captured");
+    assert.equal(queued.status, "captured");
+    assert.equal(queued.message, "Approved. The posting text is already here, so the desktop drafts it on its next run.");
   }
 
   // a link for a job already in the pipeline changes nothing
