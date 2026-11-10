@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 
 # Add the letter_writer module to the path
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from letter_writer.cost_tracker import (
     calculate_translation_cost,

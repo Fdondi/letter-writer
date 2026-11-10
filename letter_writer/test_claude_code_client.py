@@ -181,6 +181,7 @@ def test_model_override_string_with_effort():
     assert _flag(argv, "--effort") == "high"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="no SIGINT for child processes on Windows")
 def test_timeout_sends_sigint_first(tmp_path):
     marker = tmp_path / "got_sigint"
     script = (

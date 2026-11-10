@@ -3,7 +3,7 @@ from starlette.datastructures import UploadFile
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
 
-from letter_writer_server.core.session import Session, get_session
+from letter_writer_server.core.session import Session, get_session, require_auth
 from letter_writer.firestore_store import get_user_data, get_personal_data_document, update_user_data_cache
 from letter_writer.instruction_defaults import get_default_instruction
 from google.cloud.firestore import DELETE_FIELD
@@ -342,11 +342,9 @@ def _append_cv_revision(user_id: str, content: str, source: str = "manual_edit")
     update_user_data_cache(user_id, updates)
 
 
-@router.get("/personal-data/")
-async def get_personal_data(session: Session = Depends(get_session)):
+@router.get("/personal-data/", dependencies=[Depends(require_auth)])
+def get_personal_data(session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     user_id = user['id']
     user_data = get_user_data(user_id, use_cache=True) or {}
@@ -400,11 +398,9 @@ async def get_personal_data(session: Session = Depends(get_session)):
         "letter_refine_role_defaults": get_letter_refine_role_defaults(),
     }
 
-@router.post("/personal-data/")
+@router.post("/personal-data/", dependencies=[Depends(require_auth)])
 async def update_personal_data(request: Request, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     user_id = user['id']
 
     # Handle file upload or JSON
@@ -615,7 +611,7 @@ async def update_personal_data(request: Request, session: Session = Depends(get_
         return response
 
 @router.get("/instructions-summary/")
-async def get_instructions_summary(session: Session = Depends(get_session)):
+def get_instructions_summary(session: Session = Depends(get_session)):
     """Lightweight upstream-update counts for the AI Instructions entry point."""
     user = session.get("user")
     user_data: Dict[str, Any] = {}
@@ -631,7 +627,7 @@ async def get_instructions_summary(session: Session = Depends(get_session)):
 
 
 @router.get("/style-instructions/")
-async def get_style_instructions_endpoint(session: Session = Depends(get_session)):
+def get_style_instructions_endpoint(session: Session = Depends(get_session)):
     user = session.get("user")
     user_data: Dict[str, Any] = {}
     if user:
@@ -639,11 +635,9 @@ async def get_style_instructions_endpoint(session: Session = Depends(get_session
     return _resolve_instruction_payload("style", session, user_data)
 
 
-@router.post("/style-instructions/")
+@router.post("/style-instructions/", dependencies=[Depends(require_auth)])
 async def update_style_instructions(request: Request, session: Session = Depends(get_session)):
     user = session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
 
     data = await request.json()
     instructions = data.get("instructions", "")
@@ -654,17 +648,15 @@ async def update_style_instructions(request: Request, session: Session = Depends
     return {"status": "ok", **payload}
 
 
-@router.delete("/style-instructions/")
-async def clear_style_instructions(session: Session = Depends(get_session)):
+@router.delete("/style-instructions/", dependencies=[Depends(require_auth)])
+def clear_style_instructions(session: Session = Depends(get_session)):
     user = session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     payload = _clear_custom_instruction("style", session, user["id"])
     return {"status": "ok", **payload}
 
 
 @router.get("/structure-instructions/")
-async def get_structure_instructions_endpoint(session: Session = Depends(get_session)):
+def get_structure_instructions_endpoint(session: Session = Depends(get_session)):
     user = session.get("user")
     user_data: Dict[str, Any] = {}
     if user:
@@ -672,11 +664,9 @@ async def get_structure_instructions_endpoint(session: Session = Depends(get_ses
     return _resolve_instruction_payload("structure", session, user_data)
 
 
-@router.post("/structure-instructions/")
+@router.post("/structure-instructions/", dependencies=[Depends(require_auth)])
 async def update_structure_instructions(request: Request, session: Session = Depends(get_session)):
     user = session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     data = await request.json()
     instructions = data.get("instructions", "")
     if not isinstance(instructions, str):
@@ -688,17 +678,15 @@ async def update_structure_instructions(request: Request, session: Session = Dep
     return {"status": "ok", **payload}
 
 
-@router.delete("/structure-instructions/")
-async def clear_structure_instructions(session: Session = Depends(get_session)):
+@router.delete("/structure-instructions/", dependencies=[Depends(require_auth)])
+def clear_structure_instructions(session: Session = Depends(get_session)):
     user = session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     payload = _clear_custom_instruction("structure", session, user["id"])
     return {"status": "ok", **payload}
 
 
 @router.get("/search-instructions/")
-async def get_search_instructions_endpoint(session: Session = Depends(get_session)):
+def get_search_instructions_endpoint(session: Session = Depends(get_session)):
     user = session.get("user")
     user_data: Dict[str, Any] = {}
     if user:
@@ -706,11 +694,9 @@ async def get_search_instructions_endpoint(session: Session = Depends(get_sessio
     return _resolve_instruction_payload("search", session, user_data)
 
 
-@router.post("/search-instructions/")
+@router.post("/search-instructions/", dependencies=[Depends(require_auth)])
 async def update_search_instructions(request: Request, session: Session = Depends(get_session)):
     user = session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
 
     data = await request.json()
     instructions = data.get("instructions", "")
@@ -721,10 +707,8 @@ async def update_search_instructions(request: Request, session: Session = Depend
     return {"status": "ok", **payload}
 
 
-@router.delete("/search-instructions/")
-async def clear_search_instructions(session: Session = Depends(get_session)):
+@router.delete("/search-instructions/", dependencies=[Depends(require_auth)])
+def clear_search_instructions(session: Session = Depends(get_session)):
     user = session.get("user")
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     payload = _clear_custom_instruction("search", session, user["id"])
     return {"status": "ok", **payload}

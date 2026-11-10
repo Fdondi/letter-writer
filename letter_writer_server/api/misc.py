@@ -79,7 +79,7 @@ def _track_and_reset_client_cost(*, user_id: str, phase: str, vendor: str, clien
     _reset_client_counters(client)
 
 @router.post("/refresh/")
-async def refresh(request: Request, data: RefreshRequest, _user: dict = Depends(require_auth)):
+def refresh(request: Request, data: RefreshRequest, _user: dict = Depends(require_auth)):
     try:
         kwargs = data.dict(exclude_unset=True)
         # Convert path strings to Path objects if needed by refresh_repository
@@ -93,26 +93,28 @@ async def refresh(request: Request, data: RefreshRequest, _user: dict = Depends(
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/extract/")
-async def extract_job(request: Request, data: ExtractRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
+def extract_job(request: Request, data: ExtractRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
     """User-bound extraction: skills + CV match + similar past jobs, all in parallel."""
     try:
         cv_text, user_data, user_id = resolve_cv_for_extract(session)
         extract_vendor, ai_client = get_extraction_client(user_data)
         _reset_client_counters(ai_client)
         logger.info("[EXTRACT] Start: vendor=%s job_text length=%s", extract_vendor.value, len(data.job_text))
-        result = run_extract_pipeline(
-            competence_source_text=data.job_text,
-            similar_job_text=data.job_text,
-            session=session,
-            scale_cfg=data.scale_config,
-            user_data=user_data,
-            cv_text=cv_text,
-            user_id=user_id,
-            ai_client=ai_client,
-        )
-        _track_and_reset_client_cost(
-            user_id=user_id, phase="extract", vendor=extract_vendor.value, client=ai_client
-        )
+        try:
+            result = run_extract_pipeline(
+                competence_source_text=data.job_text,
+                similar_job_text=data.job_text,
+                session=session,
+                scale_cfg=data.scale_config,
+                user_data=user_data,
+                cv_text=cv_text,
+                user_id=user_id,
+                ai_client=ai_client,
+            )
+        finally:
+            _track_and_reset_client_cost(
+                user_id=user_id, phase="extract", vendor=extract_vendor.value, client=ai_client
+            )
         return with_user_monthly_cost({
             "status": "ok",
             "extraction": result["extraction"],
@@ -126,7 +128,7 @@ async def extract_job(request: Request, data: ExtractRequest, session: Session =
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/process-job/")
-async def process_job(request: Request, data: ProcessJobRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
+def process_job(request: Request, data: ProcessJobRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
     try:
         instructions = session.get("style_instructions", "")
         if not instructions:
@@ -269,7 +271,7 @@ async def translate(data: TranslateRequest, session: Session = Depends(get_sessi
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/vendors/")
-async def list_vendors(session: Session = Depends(get_session)):
+def list_vendors(session: Session = Depends(get_session)):
     from letter_writer.local_pricing import is_local_energy_pricing_configured
 
     from letter_writer.clients.claude_code import claude_binary
@@ -301,13 +303,13 @@ async def list_vendors(session: Session = Depends(get_session)):
     }
 
 @router.get("/debug/in-flight-requests/")
-async def debug_in_flight(session: Session = Depends(get_session)):
+def debug_in_flight(session: Session = Depends(get_session)):
     if not session.get('user'):
         raise HTTPException(status_code=401, detail="Authentication required")
     return {"count": len(get_in_flight_requests()), "requests": get_in_flight_requests()}
 
 @router.post("/debug/clear-in-flight-requests/")
-async def debug_clear_in_flight(session: Session = Depends(get_session)):
+def debug_clear_in_flight(session: Session = Depends(get_session)):
     if not session.get('user'):
         raise HTTPException(status_code=401, detail="Authentication required")
     cleared = clear_in_flight_requests()

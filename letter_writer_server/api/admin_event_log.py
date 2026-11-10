@@ -7,6 +7,7 @@ When the environment variable is unset or empty, endpoints respond with 503.
 from __future__ import annotations
 
 import os
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -31,7 +32,7 @@ async def require_admin_event_log_key(
             status_code=503,
             detail="Admin event log API is disabled: ADMIN_EVENT_LOG_API_KEY is not set on the server.",
         )
-    if not x_admin_event_log_key or x_admin_event_log_key != expected:
+    if not x_admin_event_log_key or not secrets.compare_digest(x_admin_event_log_key.encode(), expected.encode()):
         raise HTTPException(
             status_code=401,
             detail="Invalid or missing X-Admin-Event-Log-Key header.",

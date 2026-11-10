@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
+MAX_STAMPED_BACKUPS_PER_SESSION = 20
 SESSION_BACKUP_DIR = Path(os.environ.get("SESSION_BACKUP_DIR", "/app/session_backups"))
 
 # Keys that constitute reconstructable work content (heartbeat/expiry excluded).
@@ -304,6 +305,10 @@ def maybe_write_session_backup(session_key: str, data: Dict[str, Any]) -> Option
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         stamped_path = backup_dir / f"{company}.{short_key}.{ts}.json"
         _atomic_write_json(stamped_path, envelope)
+        # Keep the newest stamped copies of this session; every change otherwise adds megabytes.
+        stamped = sorted(backup_dir.glob(f"*.{short_key}.*.json"), key=lambda q: q.stat().st_mtime, reverse=True)
+        for old in stamped[MAX_STAMPED_BACKUPS_PER_SESSION:]:
+            old.unlink(missing_ok=True)
         return latest_path
     except Exception as e:
         logger.warning("session backup failed for %s: %s", session_key, e)
@@ -334,9 +339,15 @@ def list_session_backups(limit: int = 100) -> List[Dict[str, Any]]:
     if not backup_dir.exists():
         return []
     entries: List[Tuple[float, Dict[str, Any]]] = []
+    # Newest first, and only those are opened: each file is a whole session (megabytes).
+    newest: List[Tuple[float, Path]] = []
     for path in backup_dir.glob("*.json"):
-        if path.name.endswith(".tmp"):
-            continue
+        try:
+            newest.append((path.stat().st_mtime, path))
+        except OSError:
+            pass
+    newest.sort(key=lambda x: x[0], reverse=True)
+    for _, path in newest[: max(1, limit)]:
         try:
             stat = path.stat()
             meta: Dict[str, Any] = {

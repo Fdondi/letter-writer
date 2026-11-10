@@ -48,7 +48,6 @@ for _name in ("letter_writer", "letter_writer_server"):
 
 _configure_optional_gcp_grpc_debug_logging()
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
-from starlette.middleware.sessions import SessionMiddleware as StarletteSessionMiddleware
 # Use our custom session middleware instead
 from letter_writer_server.core.session import SessionMiddleware
 from letter_writer_server.core.config import settings

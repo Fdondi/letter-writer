@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, HTTPException, Depends, Query
 from typing import Dict, Any
 
-from letter_writer_server.core.session import Session, get_session
+from letter_writer_server.core.session import Session, get_session, require_auth
 from letter_writer.cost_tracker import (
     get_cost_summary,
     flush_costs_to_bigquery,
@@ -30,19 +30,15 @@ def _raise_cost_http(exc: CostTrackingUnavailable) -> None:
     ) from exc
 
 
-@router.get("/summary/")
-async def get_summary(session: Session = Depends(get_session)):
-    if not session.get('user'):
-        raise HTTPException(status_code=401, detail="Authentication required")
+@router.get("/summary/", dependencies=[Depends(require_auth)])
+def get_summary(session: Session = Depends(get_session)):
     try:
         return get_cost_summary()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/flush/")
-async def flush_costs(session: Session = Depends(get_session)):
-    if not session.get('user'):
-        raise HTTPException(status_code=401, detail="Authentication required")
+@router.post("/flush/", dependencies=[Depends(require_auth)])
+def flush_costs(session: Session = Depends(get_session)):
     try:
         result = flush_costs_to_bigquery(reset_after_flush=True)
         if result.get("status") == "error":
@@ -56,11 +52,9 @@ async def flush_costs(session: Session = Depends(get_session)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/user/")
-async def get_user_costs(request: Request, session: Session = Depends(get_session)):
+@router.get("/user/", dependencies=[Depends(require_auth)])
+def get_user_costs(request: Request, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
 
     months = _parse_months(request)
 
@@ -79,10 +73,8 @@ async def get_user_costs(request: Request, session: Session = Depends(get_sessio
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/global/")
-async def get_global_costs(request: Request, session: Session = Depends(get_session)):
-    if not session.get('user'):
-        raise HTTPException(status_code=401, detail="Authentication required")
+@router.get("/global/", dependencies=[Depends(require_auth)])
+def get_global_costs(request: Request, session: Session = Depends(get_session)):
     months = _parse_months(request)
     try:
         return _require_cost_result(get_global_monthly_cost(months_back=months))
@@ -91,11 +83,9 @@ async def get_global_costs(request: Request, session: Session = Depends(get_sess
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/daily/")
-async def get_daily_costs(request: Request, session: Session = Depends(get_session)):
+@router.get("/daily/", dependencies=[Depends(require_auth)])
+def get_daily_costs(request: Request, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
 
     months = _parse_months(request)
     try:
@@ -106,7 +96,7 @@ async def get_daily_costs(request: Request, session: Session = Depends(get_sessi
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/models/")
-async def get_models_pricing(supports_search: bool = Query(False)):
+def get_models_pricing(supports_search: bool = Query(False)):
     try:
         return get_all_model_pricing(search_only=supports_search)
     except Exception as e:

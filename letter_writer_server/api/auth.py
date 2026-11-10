@@ -1,3 +1,4 @@
+import os
 import time
 import httpx
 from fastapi import APIRouter, Request, Response, Depends, HTTPException
@@ -74,6 +75,10 @@ async def auth_callback(request: Request, session: Session = Depends(get_session
         user_info = await oauth.google.userinfo(token=token)
 
     if user_info:
+        # ALLOWED_EMAILS (comma-separated) limits sign-in; unset keeps the local single-user default.
+        allowed = {e.strip().lower() for e in (os.environ.get("ALLOWED_EMAILS") or "").split(",") if e.strip()}
+        if allowed and (str(user_info.get('email') or '').lower() not in allowed or not user_info.get('email_verified', True)):
+            raise HTTPException(status_code=403, detail="This Google account is not allowed to sign in.")
         session['user'] = {
             'id': user_info.get('sub'),
             'email': user_info.get('email'),

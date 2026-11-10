@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Request, HTTPException, Depends
 from pydantic import BaseModel
 
-from letter_writer_server.core.session import Session, get_session
+from letter_writer_server.core.session import Session, get_session, require_auth
 from letter_writer_server.api.personal_data import _normalize_agent_feedback_context, _normalize_extra_info
 from letter_writer_server.api.opportunities import finish_session_opportunity
 from letter_writer.personal_data_sections import (
@@ -152,11 +152,9 @@ class DocumentRequest(BaseModel):
     autocomplete_history: Optional[Dict[str, Any]] = None
     paragraph_history: Optional[Dict[str, Any]] = None
 
-@router.get("/")
-async def list_docs(request: Request, session: Session = Depends(get_session)):
+@router.get("/", dependencies=[Depends(require_auth)])
+def list_docs(request: Request, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     collection = get_collection()
     params = request.query_params
@@ -176,14 +174,12 @@ async def list_docs(request: Request, session: Session = Depends(get_session)):
     )
     return {"documents": docs}
 
-@router.post("/")
-async def create_doc(request: Request, data: DocumentRequest, session: Session = Depends(get_session)):
+@router.post("/", dependencies=[Depends(require_auth)])
+def create_doc(request: Request, data: DocumentRequest, session: Session = Depends(get_session)):
     set_current_request(request)
     # New row: only unscoped audit events belong here until we have an id.
     set_event_log_firestore_document_id(None)
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     if not data.job_text:
         raise HTTPException(status_code=400, detail="job_text is required")
@@ -229,12 +225,10 @@ async def create_doc(request: Request, data: DocumentRequest, session: Session =
 class SimilarRequest(BaseModel):
     job_text: str
 
-@router.post("/similar/")
-async def get_similar_docs(data: SimilarRequest, session: Session = Depends(get_session)):
+@router.post("/similar/", dependencies=[Depends(require_auth)])
+def get_similar_docs(data: SimilarRequest, session: Session = Depends(get_session)):
     """Return similar previous job offers from the documents collection via RAG vector search."""
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     if not data.job_text or not data.job_text.strip():
         raise HTTPException(status_code=400, detail="job_text is required")
@@ -247,12 +241,10 @@ async def get_similar_docs(data: SimilarRequest, session: Session = Depends(get_
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get("/{document_id}/")
-async def get_doc(document_id: str, request: Request, session: Session = Depends(get_session)):
+@router.get("/{document_id}/", dependencies=[Depends(require_auth)])
+def get_doc(document_id: str, request: Request, session: Session = Depends(get_session)):
     set_current_request(request)
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     collection = get_collection()
     try:
@@ -264,12 +256,10 @@ async def get_doc(document_id: str, request: Request, session: Session = Depends
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.put("/{document_id}/")
-async def update_doc(document_id: str, data: DocumentRequest, request: Request, session: Session = Depends(get_session)):
+@router.put("/{document_id}/", dependencies=[Depends(require_auth)])
+def update_doc(document_id: str, data: DocumentRequest, request: Request, session: Session = Depends(get_session)):
     set_current_request(request)
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     collection = get_collection()
     existing = get_document(collection, document_id, user_id=user['id'])
@@ -324,11 +314,9 @@ async def update_doc(document_id: str, data: DocumentRequest, request: Request, 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.delete("/{document_id}/")
-async def delete_doc(document_id: str, session: Session = Depends(get_session)):
+@router.delete("/{document_id}/", dependencies=[Depends(require_auth)])
+def delete_doc(document_id: str, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     collection = get_collection()
     # Check ownership
@@ -344,11 +332,9 @@ async def delete_doc(document_id: str, session: Session = Depends(get_session)):
     delete_documents(collection, [document_id])
     return {"status": "deleted"}
 
-@router.post("/{document_id}/negatives/")
+@router.post("/{document_id}/negatives/", dependencies=[Depends(require_auth)])
 async def add_negatives(document_id: str, request: Request, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     data = await request.json()
     negatives = data.get("negatives", [])
@@ -360,11 +346,9 @@ async def add_negatives(document_id: str, request: Request, session: Session = D
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post("/{document_id}/reembed/")
-async def reembed_doc(document_id: str, session: Session = Depends(get_session)):
+@router.post("/{document_id}/reembed/", dependencies=[Depends(require_auth)])
+def reembed_doc(document_id: str, session: Session = Depends(get_session)):
     user = session.get('user')
-    if not user:
-        raise HTTPException(status_code=401, detail="Authentication required")
     
     collection = get_collection()
     doc = get_document(collection, document_id, user_id=user['id'])

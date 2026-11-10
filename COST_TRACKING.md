@@ -220,7 +220,7 @@ ORDER BY day
 docker run -d -p 6379:6379 redis:alpine
 
 # Run tests
-python test_cost_tracking.py
+python scripts/costs/cost_tracking_demo.py
 ```
 
 ## Monitoring

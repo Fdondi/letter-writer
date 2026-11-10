@@ -7,43 +7,11 @@ from letter_writer.client import get_extraction_client
 from letter_writer.generation import extract_job_metadata_no_requirements, resolve_search_instructions
 from letter_writer.research import perform_company_research, perform_poc_research
 from letter_writer.firestore_store import get_user_data
-from letter_writer_server.core.session import Session, get_session
+from letter_writer_server.core.session import Session, get_session, require_auth
 from letter_writer_server.api.cost_utils import check_spending_limits
-from letter_writer.cost_tracker import track_api_cost
+from letter_writer_server.api.misc import _reset_client_counters, _track_and_reset_client_cost
 
 router = APIRouter()
-
-def _reset_client_counters(client) -> None:
-    client.total_cost = 0.0
-    client.total_input_tokens = 0
-    client.total_output_tokens = 0
-    if hasattr(client, "total_cached_tokens"):
-        client.total_cached_tokens = 0
-    if hasattr(client, "total_search_queries"):
-        client.total_search_queries = 0
-
-
-def _track_and_reset_client_cost(*, user_id: str, phase: str, vendor: str, client) -> None:
-    cost = float(getattr(client, "total_cost", 0.0) or 0.0)
-    if cost <= 0:
-        _reset_client_counters(client)
-        return
-    input_tokens = int(getattr(client, "total_input_tokens", 0) or 0)
-    output_tokens = int(getattr(client, "total_output_tokens", 0) or 0)
-    cached_tokens = int(getattr(client, "total_cached_tokens", 0) or 0)
-    search_queries = int(getattr(client, "total_search_queries", 0) or 0)
-    track_api_cost(
-        user_id=user_id,
-        phase=phase,
-        vendor=vendor,
-        cost=cost,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        search_queries=search_queries if search_queries else None,
-        cached_tokens=cached_tokens if cached_tokens else None,
-    )
-    _reset_client_counters(client)
-
 
 class ExtractCompanyMetadataRequest(BaseModel):
     job_text: str
@@ -63,29 +31,27 @@ class ResearchPocRequest(BaseModel):
     models: Optional[List[str]] = None
 
 
-@router.post("/company/extract/")
-async def extract_company_metadata(data: ExtractCompanyMetadataRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
+@router.post("/company/extract/", dependencies=[Depends(require_auth)])
+def extract_company_metadata(data: ExtractCompanyMetadataRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
     """Part 3: Extract company metadata from job text (stateless, no user context)."""
-    if not session.get('user'):
-        raise HTTPException(status_code=401, detail="Authentication required")
     try:
         user_id = (session.get("user") or {}).get("id") or "anonymous"
         user_data = get_user_data(user_id, use_cache=True) if user_id and user_id != "anonymous" else {}
         extract_vendor, ai_client = get_extraction_client(user_data)
         _reset_client_counters(ai_client)
         trace_dir = Path("trace", "research.company.extraction")
-        extraction = extract_job_metadata_no_requirements(data.job_text, ai_client, trace_dir=trace_dir)
-        _track_and_reset_client_cost(user_id=user_id, phase="extract", vendor=extract_vendor.value, client=ai_client)
+        try:
+            extraction = extract_job_metadata_no_requirements(data.job_text, ai_client, trace_dir=trace_dir)
+        finally:
+            _track_and_reset_client_cost(user_id=user_id, phase="extract", vendor=extract_vendor.value, client=ai_client)
         return {"status": "ok", "extraction": extraction}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Company extraction failed: {e}")
 
 
-@router.post("/company/")
-async def research_company(data: ResearchCompanyRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
+@router.post("/company/", dependencies=[Depends(require_auth)])
+def research_company(data: ResearchCompanyRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
     """Part 4: Company background research (cache → vector search → new). Stateless."""
-    if not session.get('user'):
-        raise HTTPException(status_code=401, detail="Authentication required")
     models = data.models or ["openai"]
     company_name = (data.company_name or "").strip()
 
@@ -119,10 +85,8 @@ async def research_company(data: ResearchCompanyRequest, session: Session = Depe
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/poc/")
-async def research_poc(data: ResearchPocRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
-    if not session.get('user'):
-        raise HTTPException(status_code=401, detail="Authentication required")
+@router.post("/poc/", dependencies=[Depends(require_auth)])
+def research_poc(data: ResearchPocRequest, session: Session = Depends(get_session), _limit: None = Depends(check_spending_limits)):
     models = data.models or ["openai"]
     try:
         user = session.get("user")

@@ -6,7 +6,7 @@ services:
     container_name: letter-writer-backend
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./letters:/app/letters
       - ./trace:/app/trace
@@ -82,7 +82,7 @@ services:
     container_name: letter-writer-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
   ollaya:
     image: ${OLLAYA_IMAGE:-ghcr.io/ollaya-dev/ollaya:latest}
@@ -133,7 +133,7 @@ services:
     container_name: letter-writer-event-log-admin
     restart: unless-stopped
     ports:
-      - "8444:80"
+      - "127.0.0.1:8444:80"
     depends_on:
       - backend
 

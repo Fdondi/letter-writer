@@ -1,12 +1,9 @@
 import json
 import os
-import pickle
-import fcntl
 import time
 import secrets
 import logging
 from pathlib import Path
-from threading import Lock
 from typing import Any, Dict, Optional
 from fastapi import Request, Response, HTTPException, Depends
 from itsdangerous import URLSafeTimedSerializer, BadSignature
@@ -14,11 +11,20 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from letter_writer_server.core.harness import HARNESS_USER, is_harness_mode
 
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl: no cross-process file lock, fine for one dev process
+
+    class fcntl:  # type: ignore[no-redef]
+        LOCK_EX = LOCK_UN = 0
+
+        @staticmethod
+        def flock(fd, op):
+            pass
+
+
 logger = logging.getLogger(__name__)
 
-# In-memory session storage (per-worker cache, NOT authoritative — filesystem is)
-_SESSION_STORAGE: Dict[str, Dict[str, Any]] = {}
-_STORAGE_LOCK = Lock()
 SESSION_STORAGE_DIR = Path(os.environ.get("SESSION_STORAGE_DIR", "/tmp/fastapi_sessions"))
 AGENTIC_LAST_POLL_AT_KEY = "_agentic_last_poll_at"
 
@@ -36,12 +42,7 @@ def _load_from_filesystem(session_key: str) -> Optional[Dict[str, Any]]:
         if file_path.exists():
             with open(file_path, 'rb') as f:
                 raw = f.read()
-            # Try JSON first; fall back to pickle for legacy sessions.
-            try:
-                return json.loads(raw.decode('utf-8'))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                logger.warning(f"Session {session_key}: falling back to pickle (legacy format)")
-                return pickle.loads(raw)  # noqa: S301 — legacy migration only
+            return json.loads(raw.decode('utf-8'))
     except Exception as e:
         logger.warning(f"Failed to load session {session_key} from filesystem: {e}")
     return None
@@ -57,13 +58,13 @@ def _save_to_filesystem(session_key: str, data: Dict[str, Any]) -> None:
         with open(tmp_path, 'wb') as f:
             f.write(serialized)
         try:
-            tmp_path.rename(file_path)
+            tmp_path.replace(file_path)
         except FileNotFoundError:
             # Race-safe retry: ensure parent exists and rewrite temp once.
             file_path.parent.mkdir(parents=True, exist_ok=True)
             with open(tmp_path, 'wb') as f:
                 f.write(serialized)
-            tmp_path.rename(file_path)
+            tmp_path.replace(file_path)
         # Silent host backup (never raises into the request path).
         try:
             from letter_writer_server.core.session_backup import maybe_write_session_backup
@@ -211,13 +212,13 @@ def try_acquire_agentic_lock(session_key: str, timeout_seconds: float = 120.0) -
     """Create lock file if not present or stale. Returns True if acquired."""
     lock_path = agentic_processing_lock_path(session_key)
     try:
-        if lock_path.exists():
-            age = time.time() - lock_path.stat().st_mtime
-            if age < timeout_seconds:
-                return False
+        if lock_path.exists() and time.time() - lock_path.stat().st_mtime >= timeout_seconds:
             lock_path.unlink(missing_ok=True)
-        lock_path.write_text(str(time.time()))
+        # O_EXCL: of two concurrent pollers (other workers too), exactly one creates the file.
+        os.close(os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         return True
+    except FileExistsError:
+        return False
     except Exception as e:
         logger.warning("try_acquire_agentic_lock failed: %s", e)
         return False
@@ -281,10 +282,22 @@ class Session(dict):
         super().clear()
         self.modified = True
 
+def _sweep_old_session_files(max_age: int) -> None:
+    """Delete session and lock files untouched for longer than the cookie lives (nothing can use them)."""
+    try:
+        cutoff = time.time() - max_age
+        for path in SESSION_STORAGE_DIR.glob("*.*"):
+            if path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+    except Exception as e:
+        logger.warning("session sweep failed: %s", e)
+
+
 class SessionMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, secret_key: str, cookie_name: str = "session", max_age: int = 60 * 60 * 24 * 30):
         super().__init__(app)
         self.signer = URLSafeTimedSerializer(secret_key, salt="cookie-session")
+        _sweep_old_session_files(max_age)
         self.cookie_name = cookie_name
         self.max_age = max_age
 
@@ -298,16 +311,12 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 session_key = self.signer.loads(signed_session_id, max_age=self.max_age)
                 # Load from server-side storage
                 # Always check filesystem first (authoritative source across workers)
-                with _STORAGE_LOCK:
-                    fs_data = _load_from_filesystem(session_key)
-                    if fs_data:
-                        session_data = fs_data
-                        _SESSION_STORAGE[session_key] = session_data
-                    elif session_key in _SESSION_STORAGE:
-                        session_data = _SESSION_STORAGE[session_key]
-                    else:
-                        session_data = {} # Session expired or lost
-                        session_key = None # Generate new one
+                fs_data = _load_from_filesystem(session_key)
+                if fs_data:
+                    session_data = fs_data
+                else:
+                    session_data = {} # Session expired or lost
+                    session_key = None # Generate new one
             except (BadSignature, Exception):
                 session_key = None
         
@@ -340,8 +349,6 @@ class SessionMiddleware(BaseHTTPMiddleware):
                         # as soon as another worker saves.
                         existing_data = _load_from_filesystem(active_session_key) or {}
 
-                        # Update expiration
-                        existing_data['_expires_at'] = time.time() + self.max_age
                         
                         session_obj = request.state.session
                         dirty_keys = session_obj._dirty_keys
@@ -366,7 +373,6 @@ class SessionMiddleware(BaseHTTPMiddleware):
                             else:
                                 existing_data[key] = value
                         
-                        _SESSION_STORAGE[active_session_key] = existing_data
                         _save_to_filesystem(active_session_key, existing_data)
                     finally:
                         fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)

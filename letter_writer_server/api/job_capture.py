@@ -185,7 +185,7 @@ async def peek_job_capture(
 
 
 @router.post("/{capture_id}/process/")
-async def process_job_capture(
+def process_job_capture(
     capture_id: str,
     data: ProcessRequest,
     session: Session = Depends(get_session),

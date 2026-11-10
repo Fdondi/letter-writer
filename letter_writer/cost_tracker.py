@@ -13,10 +13,12 @@ Running totals are read from a materialized view or query.
 """
 
 import atexit
+import hashlib
 import json
 import logging
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -512,6 +514,7 @@ def _track_in_memory(
             "cost": cost,
             "request_count": 1,
             "metadata": meta,
+            "id": uuid.uuid4().hex,
         }
         if input_tokens is not None:
             request_data["input_tokens"] = input_tokens
@@ -570,6 +573,7 @@ def _track_in_redis(
             "cost": cost,
             "request_count": 1,
             "metadata": meta,
+            "id": uuid.uuid4().hex,
         }
         if input_tokens is not None:
             request_data["input_tokens"] = input_tokens
@@ -1032,110 +1036,122 @@ def get_user_today_cost(user_id: str) -> float:
         return float(_memory_store.get("daily", {}).get(today, {}).get(user_id, 0.0))
 
 
+FLUSHING_KEY = f"{REDIS_PREFIX}flushing"
+FLUSH_LOCK_KEY = f"{REDIS_PREFIX}flush_lock"
+FLUSH_LOCK_TTL_SECONDS = 120
+
+
 def _get_pending_requests_from_memory() -> List[Dict[str, Any]]:
     """Get pending requests from memory store."""
     with _memory_lock:
-        requests = _memory_store["requests"].copy()
-        return requests
+        return _memory_store["requests"].copy()
 
 
 def _get_pending_requests_from_redis(redis_client) -> List[Dict[str, Any]]:
-    """Get pending requests from Redis."""
-    import json
-    
+    """Read (without removing) the pending requests in Redis."""
     try:
-        # Get all pending requests
-        raw_requests = redis_client.lrange(f"{REDIS_PREFIX}requests", 0, -1)
-        return [json.loads(r) for r in raw_requests]
+        return [json.loads(r) for r in redis_client.lrange(f"{REDIS_PREFIX}requests", 0, -1)]
     except Exception as e:
         logger.error(f"Error getting pending requests from Redis: {e}")
         return []
 
 
-def _reset_memory_store() -> None:
-    """Reset in-memory cost store after flush."""
+def _claim_redis_batch(redis_client) -> List[Dict[str, Any]]:
+    """Move the pending list to a private key, so rows tracked while the flush runs are kept for the
+    next one. A leftover private list from a failed flush is retried first (row ids dedupe it)."""
+    requests_key = f"{REDIS_PREFIX}requests"
+    if not redis_client.exists(FLUSHING_KEY) and redis_client.exists(requests_key):
+        redis_client.rename(requests_key, FLUSHING_KEY)
+    return [json.loads(r) for r in redis_client.lrange(FLUSHING_KEY, 0, -1)]
+
+
+def _row_id(req: Dict[str, Any]) -> str:
+    """Stable per row, so BigQuery drops a row that a retried flush inserts twice."""
+    return req.get("id") or hashlib.sha1(json.dumps(req, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _settle_redis(redis_client, rows: List[Dict[str, Any]]) -> None:
+    """After a successful insert: take the flushed rows off the pending totals and drop the private list."""
+    per_user: Dict[str, float] = {}
+    for r in rows:
+        uid = r.get("user_id", "anonymous")
+        per_user[uid] = per_user.get(uid, 0.0) + float(r.get("cost", 0.0))
+    pipe = redis_client.pipeline()
+    pipe.incrbyfloat(TOTAL_KEY, -sum(per_user.values()))
+    for uid, cost in per_user.items():
+        pipe.incrbyfloat(f"{USER_PREFIX}{uid}:total", -cost)
+    pipe.delete(FLUSHING_KEY)
+    pipe.execute()
+
+
+def _settle_memory(rows: List[Dict[str, Any]]) -> None:
+    """Drop the flushed rows (the oldest ones; new rows are only appended)."""
     with _memory_lock:
-        _memory_store["total"] = 0.0
-        _memory_store["services"] = {}
-        _memory_store["users"] = {}
-        _memory_store["requests"] = []
-
-
-def _reset_redis_counters(redis_client) -> None:
-    """Reset all cost counters in Redis after flush."""
-    try:
-        # Get all keys to delete
-        keys_to_delete = []
-        
-        # Add global total
-        keys_to_delete.append(TOTAL_KEY)
-        
-        # Add service keys
-        services = redis_client.smembers(f"{REDIS_PREFIX}services") or set()
-        for service in services:
-            keys_to_delete.append(f"{SERVICE_PREFIX}{service}:total")
-            keys_to_delete.append(f"{SERVICE_PREFIX}{service}:count")
-        
-        # Add user keys
-        users = redis_client.smembers(f"{REDIS_PREFIX}users") or set()
-        for user_id in users:
-            keys_to_delete.append(f"{USER_PREFIX}{user_id}:total")
-            for service in services:
-                keys_to_delete.append(f"{USER_PREFIX}{user_id}:service:{service}:total")
-                keys_to_delete.append(f"{USER_PREFIX}{user_id}:service:{service}:count")
-        
-        # Delete tracking sets and request list
-        keys_to_delete.append(f"{REDIS_PREFIX}services")
-        keys_to_delete.append(f"{REDIS_PREFIX}users")
-        keys_to_delete.append(f"{REDIS_PREFIX}requests")
-        
-        # Delete all keys
-        if keys_to_delete:
-            redis_client.delete(*keys_to_delete)
-        
-    except Exception as e:
-        logger.error(f"Error resetting Redis counters: {e}")
+        del _memory_store["requests"][: len(rows)]
+        _memory_store["total"] = max(0.0, _memory_store["total"] - sum(float(r.get("cost", 0.0)) for r in rows))
 
 
 def flush_costs_to_bigquery(reset_after_flush: bool = True, save_completing_user_id: Optional[str] = None) -> Dict[str, Any]:
     """Flush accumulated costs from Redis/memory to BigQuery.
-    
-    Inserts individual request rows to the partitioned BigQuery table.
-    
+
+    Inserts individual request rows to the partitioned BigQuery table. Only one flush runs at a time
+    across workers (Redis lock), and rows tracked during a flush stay for the next one.
+
     Args:
-        reset_after_flush: If True, reset counters after successful flush
+        reset_after_flush: If True, remove the flushed rows after a successful insert
         save_completing_user_id: If set, rows for this user get document_saved=True; others get False.
                                  Used when flushing on letter completion.
-    
+
     Returns:
         Summary of what was flushed
     """
-    # Get pending requests
     redis_client = _get_redis_client()
+    locked = False
+    if redis_client is not None and reset_after_flush:
+        try:
+            locked = bool(redis_client.set(FLUSH_LOCK_KEY, "1", nx=True, ex=FLUSH_LOCK_TTL_SECONDS))
+        except Exception as e:
+            return {"status": "error", "error": f"Redis flush lock failed: {e}"}
+        if not locked:
+            return {"status": "skipped", "reason": "Another flush is running", "rows_inserted": 0}
+    try:
+        return _flush_pending(redis_client, reset_after_flush, save_completing_user_id)
+    finally:
+        if locked:
+            try:
+                redis_client.delete(FLUSH_LOCK_KEY)
+            except Exception:
+                pass  # the lock expires on its own
+
+
+def _flush_pending(redis_client, reset_after_flush: bool, save_completing_user_id: Optional[str]) -> Dict[str, Any]:
+    redis_rows: List[Dict[str, Any]] = []
     if redis_client is not None:
-        pending_requests = _get_pending_requests_from_redis(redis_client)
-    else:
-        pending_requests = _get_pending_requests_from_memory()
-    
+        try:
+            redis_rows = _claim_redis_batch(redis_client) if reset_after_flush else _get_pending_requests_from_redis(redis_client)
+        except Exception as e:
+            logger.error("Cost flush: reading Redis failed: %s", e)
+            return {"status": "error", "error": str(e)}
+    memory_rows = _get_pending_requests_from_memory()  # rows tracked here while Redis was failing
+    pending_requests = redis_rows + memory_rows
+
     if not pending_requests:
         logger.info("Cost flush skipped: no pending costs to flush")
         return {"status": "skipped", "reason": "No costs to flush", "rows_inserted": 0}
-    
+
     client = _get_bigquery_client()
     if client is None:
         err = get_last_bigquery_error() or "BigQuery not available"
         logger.warning("Cost flush failed: %s (rows_pending=%s)", err, len(pending_requests))
         return {"status": "error", "error": err, "rows_pending": len(pending_requests)}
-    
+
     try:
-        # Ensure table exists
         if not _ensure_bigquery_table():
             err = get_last_bigquery_error() or "Failed to create or reach BigQuery table"
             return {"status": "error", "error": err, "rows_pending": len(pending_requests)}
-        
-        # Prepare rows for insertion
+
         table_id = f"{BIGQUERY_PROJECT}.{BIGQUERY_DATASET}.{BIGQUERY_TABLE}"
-        
+
         rows_to_insert = []
         for req in pending_requests:
             row = {
@@ -1158,10 +1174,10 @@ def flush_costs_to_bigquery(reset_after_flush: bool = True, save_completing_user
                 row["document_saved"] = req.get("user_id") == save_completing_user_id
 
             rows_to_insert.append(row)
-        
-        # Batch insert to BigQuery
-        errors = client.insert_rows_json(table_id, rows_to_insert)
-        
+
+        # Failed or partial inserts leave the rows pending; the retry reuses the same row ids.
+        errors = client.insert_rows_json(table_id, rows_to_insert, row_ids=[_row_id(r) for r in pending_requests])
+
         if errors:
             logger.error("Cost flush BigQuery insert errors: %s (rows_attempted=%s)", errors[:5], len(rows_to_insert))
             return {
@@ -1169,26 +1185,24 @@ def flush_costs_to_bigquery(reset_after_flush: bool = True, save_completing_user
                 "rows_attempted": len(rows_to_insert),
                 "errors": errors[:5],  # Limit error output
             }
-        
+
         total_cost = sum(r["cost"] for r in rows_to_insert)
         _clear_bigquery_error()
         logger.info("Cost flush success: rows_inserted=%s total_cost=%.4f", len(rows_to_insert), total_cost)
-        
-        # Reset counters after successful flush
+
         if reset_after_flush:
-            if redis_client is not None:
-                _reset_redis_counters(redis_client)
-            _reset_memory_store()  # Always reset memory too
-            logger.debug("Reset cost counters after flush")
-        
-        # Calculate totals for response (total_cost already computed above for logging)
+            if redis_client is not None and redis_rows:
+                _settle_redis(redis_client, redis_rows)
+            if memory_rows:
+                _settle_memory(memory_rows)
+
         return {
             "status": "success",
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "rows_inserted": len(rows_to_insert),
             "total_cost_flushed": total_cost,
         }
-        
+
     except Exception as e:
         err = _record_bigquery_error(e)
         logger.error("Cost flush failed: %s (rows_pending=%s)", err, len(pending_requests))

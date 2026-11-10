@@ -144,7 +144,8 @@ def run_cli(argv: List[str], stdin_text: str, timeout_s: float, cwd: str, env: D
     try:
         out, err = proc.communicate(stdin_text, timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        proc.send_signal(signal.SIGINT)
+        # Windows has no SIGINT for a child process; terminate is the closest polite stop.
+        proc.terminate() if os.name == "nt" else proc.send_signal(signal.SIGINT)
         try:
             proc.communicate(timeout=10)
         except subprocess.TimeoutExpired:

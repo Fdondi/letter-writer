@@ -141,7 +141,7 @@ def spending_limit_error(user_id: str, session: Any = None) -> Optional[Tuple[in
     return None
 
 
-async def check_spending_limits(
+def check_spending_limits(
     user: dict = Depends(require_auth),
     session: Session = Depends(get_session),
 ) -> None:

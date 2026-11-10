@@ -44,6 +44,7 @@ Put these in `.env` in the repository root (Docker Compose and the Python code b
 - `GOOGLE_CLOUD_PROJECT`, `FIRESTORE_PROJECT_ID`, `FIRESTORE_DATABASE=letter` — Firestore
 - `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_SECRET`, `APP_SECRET_KEY` — sign-in to the web app
 - `USER_MONTHLY_LIMIT_USD`, `USER_DAILY_LIMIT_USD` — spending limits for API calls
+- optional `ALLOWED_EMAILS` — comma-separated Google emails allowed to sign in (set it before exposing the app beyond this computer)
 - optional `LANGSMITH_*` — tracing
 
 The Google service-account key goes in `gcloud-credentials.json` (repository root; gitignored).

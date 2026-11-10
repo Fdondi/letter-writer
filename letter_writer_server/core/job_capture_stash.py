@@ -45,6 +45,13 @@ def validate_ingest_payload(data: Dict[str, Any]) -> Dict[str, str]:
 def store_capture(payload: Dict[str, str], ttl_seconds: int = CAPTURE_TTL_SECONDS) -> str:
     capture_id = secrets.token_urlsafe(16)
     now = time.time()
+    # Captures nobody opened are only deleted on load; sweep them here or they pile up.
+    for old in _stash_dir().glob("*.json"):
+        try:
+            if now - old.stat().st_mtime > CAPTURE_TTL_SECONDS:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
     envelope = {
         "format_version": FORMAT_VERSION,
         "saved_at": now,

@@ -332,22 +332,24 @@ def run_capture_extract(
             meta["source_url"] = str(meta.get("source_url") or "").strip() or canonical_url
         return meta
 
-    result = run_extract_pipeline(
-        competence_source_text=competence_source_text,
-        similar_job_text=None,
-        page_metadata_fn=_page_metadata,
-        session=session,
-        scale_cfg=scale_cfg,
-        user_data=user_data,
-        cv_text=cv_text,
-        user_id=user_id,
-        ai_client=ai_client,
-    )
-    _track_and_reset_client_cost(
-        user_id=user_id,
-        phase="extract",
-        vendor=extract_vendor.value,
-        client=ai_client,
-    )
+    try:
+        result = run_extract_pipeline(
+            competence_source_text=competence_source_text,
+            similar_job_text=None,
+            page_metadata_fn=_page_metadata,
+            session=session,
+            scale_cfg=scale_cfg,
+            user_data=user_data,
+            cv_text=cv_text,
+            user_id=user_id,
+            ai_client=ai_client,
+        )
+    finally:
+        _track_and_reset_client_cost(
+            user_id=user_id,
+            phase="extract",
+            vendor=extract_vendor.value,
+            client=ai_client,
+        )
     result["source_url"] = str((result.get("extraction") or {}).get("source_url") or canonical_url)
     return result

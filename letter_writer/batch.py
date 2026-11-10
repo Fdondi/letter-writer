@@ -895,7 +895,7 @@ def detach_run_captured(argv: Sequence[str], popen=None) -> Dict[str, Any]:
             start_new_session=True,
         )
     pid_file.write_text(str(proc.pid), encoding="utf-8")
-    return {"detached": proc.pid, "log": str(log_path.relative_to(REPO_ROOT))}
+    return {"detached": proc.pid, "log": log_path.relative_to(REPO_ROOT).as_posix()}
 
 
 def _running_pid(pid_file: Path) -> Optional[int]:
