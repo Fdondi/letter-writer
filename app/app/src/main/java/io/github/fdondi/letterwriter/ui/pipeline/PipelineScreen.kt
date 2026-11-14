@@ -1,11 +1,10 @@
 package io.github.fdondi.letterwriter.ui.pipeline
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,17 +19,23 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.fdondi.letterwriter.AppGraph
 import io.github.fdondi.letterwriter.data.JobPageFetcher
@@ -43,20 +48,23 @@ import io.github.fdondi.letterwriter.ui.common.ErrorText
 import io.github.fdondi.letterwriter.ui.common.SectionCard
 import io.github.fdondi.letterwriter.ui.common.WarningList
 import io.github.fdondi.letterwriter.ui.common.formatDollars
+import io.github.fdondi.letterwriter.ui.intake.openInFirefox
 import io.github.fdondi.letterwriter.ui.intake.sendToPipeline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** Stages over `opportunities.status`, in the order a job moves through them; [quiet] ones need nothing from the user. */
 enum class JobStage(val title: String, val statuses: Set<OpportunityStatus>, val quiet: Boolean = false) {
-    REVIEW("To review", setOf(OpportunityStatus.PROPOSED)),
-    NEEDS_TEXT("Needs text", setOf(OpportunityStatus.APPROVED)),
+    // APPROVED is the retired "needs text" wait: such jobs are reviewed again like proposals without text.
+    REVIEW("To review", setOf(OpportunityStatus.PROPOSED, OpportunityStatus.APPROVED)),
     QUEUED("Queued", setOf(OpportunityStatus.CAPTURED)),
     RATED("Rated", setOf(OpportunityStatus.RATED)),
     RUNNING("Running", setOf(OpportunityStatus.DRAFTING)),
@@ -88,7 +96,7 @@ fun rememberJobs(graph: AppGraph, sub: String, retry: Int): JobsLoad {
     return load
 }
 
-private val SKIP_REASONS = listOf("Not a fit", "Location", "Seniority", "Salary", "Company", "Already applied")
+private val SKIP_REASONS = listOf("Not a fit", "Location", "Seniority", "Salary", "Company", "Already applied", "No longer available")
 
 /** Statuses a job can be skipped from: not while the desktop drafts it. */
 private val SKIPPABLE = setOf(
@@ -102,8 +110,9 @@ private val SKIPPABLE = setOf(
 )
 
 /**
- * One [stage] of the desktop pipeline's jobs (OPPORTUNITY_PIPELINE_PLAN.md): triage proposals,
- * give approved jobs their posting text, and open the drafts of ready ones. [onOpenJob] opens a
+ * One [stage] of the desktop pipeline's jobs (OPPORTUNITY_PIPELINE_PLAN.md): triage proposals
+ * (downloading the posting text of those without it, or capturing it in Firefox where that's not
+ * possible), and open the drafts of ready ones. [onOpenJob] opens a
  * job's letter (its own, parked or new; `reload` takes the desktop's drafts again) and shows it.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -127,6 +136,10 @@ fun PipelineScreen(
     var skipping by remember { mutableStateOf<Opportunity?>(null) }
     var pasting by remember { mutableStateOf<Opportunity?>(null) }
     var reloading by remember { mutableStateOf<Opportunity?>(null) }
+    // Posting text downloaded for proposals that came without it, shown before approving; a failure says why.
+    // shortcut: kept for this screen visit only, so reopening the stage downloads again; store it on the job if that gets slow.
+    val downloaded = remember { mutableStateMapOf<String, Result<String>>() }
+    val downloads = remember { Semaphore(2) }
 
     /** Runs [block] for job [id] with a busy row on its card; failures show above the list. */
     fun act(id: String, block: suspend () -> String?) {
@@ -151,7 +164,7 @@ fun PipelineScreen(
     }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (stage == JobStage.REVIEW || stage == JobStage.NEEDS_TEXT) {
+        if (stage == JobStage.REVIEW) {
             OutlinedButton(onClick = { adding = true }) { Text("Add a job") }
         }
         ErrorText(error)
@@ -166,12 +179,33 @@ fun PipelineScreen(
                 if (jobs.isEmpty()) Text(emptyText(stage), style = MaterialTheme.typography.bodyMedium)
                 for (job in jobs) {
                     key(job.id) {
+                        if (job.status in JobStage.REVIEW.statuses && job.captureText.isBlank() && job.url.isNotEmpty()) {
+                            LaunchedEffect(job.id) {
+                                if (job.id !in downloaded) {
+                                    downloaded[job.id] = downloads.withPermit { runCatching { JobPageFetcher.fetch(job.url).text } }
+                                        .onFailure { if (it is CancellationException) throw it }
+                                }
+                            }
+                        }
+                        val posting = downloaded[job.id]
                         JobCard(
                             job = job,
                             busy = busyId == job.id,
                             isCurrentLetter = job.id in inProgress,
+                            downloaded = posting,
                             onApprove = {
-                                act(job.id) { graph.opportunities.approve(sub, job.id).message }
+                                // Attaching the downloaded text is the approval: the job is queued with it.
+                                val text = posting?.getOrNull()
+                                act(job.id) {
+                                    if (text != null) graph.opportunities.attachCapture(sub, job.id, text, via = "share_url").message
+                                    else graph.opportunities.approve(sub, job.id).message
+                                }
+                            },
+                            onScore = { score ->
+                                act(job.id) {
+                                    graph.opportunities.rate(sub, job.id, score.toDouble())
+                                    "Scored $score of 5: the desktop drafts the highest scored jobs first."
+                                }
                             },
                             onSkip = { skipping = job },
                             onRestore = {
@@ -186,17 +220,11 @@ fun PipelineScreen(
                                     "Queued again for the desktop's next run."
                                 }
                             },
-                            onFetch = {
-                                act(job.id) {
-                                    val page = JobPageFetcher.fetch(job.url)
-                                    graph.opportunities.attachCapture(sub, job.id, page.text, via = "share_url").message
-                                }
-                            },
                             onPaste = { pasting = job },
                             onOpen = { open(job, reload = false) },
                             onReload = { reloading = job },
                             onOpenLink = {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(job.url))) }
+                                runCatching { openInFirefox(context, job.url) }
                                     .onFailure { error = "Could not open the link: ${it.message}" }
                             },
                         )
@@ -261,7 +289,6 @@ fun PipelineScreen(
 
 private fun emptyText(stage: JobStage): String = when (stage) {
     JobStage.REVIEW -> "No proposals. The desktop proposes jobs from your job-alert mail."
-    JobStage.NEEDS_TEXT -> "No approved job is waiting for its posting text."
     JobStage.QUEUED -> "Nothing waits for the desktop."
     JobStage.RATED -> "No rated jobs. The desktop rates new postings on its next run."
     JobStage.RUNNING -> "The desktop is not drafting anything right now."
@@ -276,11 +303,12 @@ private fun JobCard(
     job: Opportunity,
     busy: Boolean,
     isCurrentLetter: Boolean,
+    downloaded: Result<String>?,
     onApprove: () -> Unit,
+    onScore: (Int) -> Unit,
     onSkip: () -> Unit,
     onRestore: () -> Unit,
     onRetry: () -> Unit,
-    onFetch: () -> Unit,
     onPaste: () -> Unit,
     onOpen: () -> Unit,
     onReload: () -> Unit,
@@ -296,6 +324,20 @@ private fun JobCard(
         }
         if (job.status in setOf(OpportunityStatus.PROPOSED, OpportunityStatus.SKIPPED) && job.captureText.isNotBlank()) {
             Text("Posting text included: approving queues it for drafting.", style = MaterialTheme.typography.bodySmall)
+        }
+        val reviewing = job.status in JobStage.REVIEW.statuses
+        val posting = job.captureText.ifBlank { downloaded?.getOrNull().orEmpty() }
+        val downloadFailure = downloaded?.exceptionOrNull()?.takeIf { reviewing && posting.isBlank() }
+        val viaFirefox = downloadFailure != null
+        if (reviewing && posting.isNotBlank()) PostingPreview(posting)
+        if (posting.isNotBlank() && job.status in SCORABLE) ScoreRow(job.fitScoreUser, enabled = !busy, onScore = onScore)
+        if (reviewing && posting.isBlank() && job.url.isNotEmpty() && downloaded == null) BusyRow("Downloading the posting")
+        downloadFailure?.let {
+            Text(
+                "Could not download the posting (${VendorFlowEngine.describe(it)}). " +
+                    "Open it in Firefox and send it with the Letter Writer Capture extension: that approves it.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (job.outcomeLine.isNotEmpty()) {
             Text("Outcome: ${job.outcomeLine}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -322,15 +364,16 @@ private fun JobCard(
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val enabled = !busy
-            if (job.url.isNotEmpty()) TextButton(enabled = enabled, onClick = onOpenLink) { Text("Open posting") }
+            if (viaFirefox) {
+                Button(enabled = enabled, onClick = onOpenLink) { Text("Capture in Firefox") }
+            } else if (job.url.isNotEmpty()) {
+                TextButton(enabled = enabled, onClick = onOpenLink) { Text("Open posting") }
+            }
             when (job.status) {
-                OpportunityStatus.PROPOSED -> {
-                    Button(enabled = enabled, onClick = onApprove) { Text("Approve") }
-                    TextButton(enabled = enabled, onClick = onSkip) { Text("Skip") }
-                }
-                OpportunityStatus.APPROVED -> {
-                    if (job.url.isNotEmpty()) OutlinedButton(enabled = enabled, onClick = onFetch) { Text("Fetch the posting") }
-                    OutlinedButton(enabled = enabled, onClick = onPaste) { Text("Paste text") }
+                OpportunityStatus.PROPOSED, OpportunityStatus.APPROVED -> {
+                    // Without text there is nothing to approve yet: the download, Firefox or a paste supplies it.
+                    if (posting.isNotBlank()) Button(enabled = enabled, onClick = onApprove) { Text("Approve") }
+                    if (viaFirefox) OutlinedButton(enabled = enabled, onClick = onPaste) { Text("Paste text") }
                     TextButton(enabled = enabled, onClick = onSkip) { Text("Skip") }
                 }
                 OpportunityStatus.CAPTURED, OpportunityStatus.RATED -> {
@@ -355,6 +398,32 @@ private fun JobCard(
             }
         }
     }
+}
+
+/** Jobs whose score still matters: the desktop has not picked them for drafting yet. */
+private val SCORABLE = JobStage.REVIEW.statuses + setOf(OpportunityStatus.CAPTURED, OpportunityStatus.RATED)
+
+/** The user's own 1–5 score for a job whose posting text they can read; it overrides the desktop's computed fit. */
+@Composable
+private fun ScoreRow(current: Double?, enabled: Boolean, onScore: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Your score", style = MaterialTheme.typography.bodyMedium)
+        for (n in 1..5) {
+            TextButton(
+                enabled = enabled,
+                onClick = { onScore(n) },
+                modifier = Modifier.semantics { contentDescription = "Score $n of 5" },
+            ) { Text(if (current != null && n <= current) "★" else "☆", style = MaterialTheme.typography.titleLarge) }
+        }
+    }
+}
+
+/** The posting text a proposal will be queued with, folded to a few lines. */
+@Composable
+private fun PostingPreview(text: String) {
+    var expanded by remember { mutableStateOf(false) }
+    Text(text, style = MaterialTheme.typography.bodySmall, maxLines = if (expanded) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis)
+    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show the whole posting") }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -480,7 +480,9 @@ def test_detach_restarts_the_same_command_in_its_own_session(monkeypatch, tmp_pa
 
     out = batch.detach_run_captured(["--user-id", "u", "run-captured", "--max-jobs", "3", "--detach"], popen=fake_popen)
     assert started["cmd"][1:] == ["-m", "letter_writer.batch", "--user-id", "u", "run-captured", "--max-jobs", "3"]
-    assert started["start_new_session"] is True and started["cwd"] == str(tmp_path)
+    import os
+
+    assert (started["creationflags"] if os.name == "nt" else started["start_new_session"]) and started["cwd"] == str(tmp_path)
     assert out["detached"] == 4242 and out["log"].startswith("temp/opportunities/batch-")
     assert (tmp_path / "temp" / "opportunities" / "batch.pid").read_text() == "4242"
 

@@ -73,6 +73,11 @@ export function applyRestoredSessionState(sessionState, setters, { sessionId = n
   const vendors = sessionState.vendors;
   const vendorNames =
     vendors && typeof vendors === "object" ? Object.keys(vendors) : [];
+  // The server keeps the report per vendor; the side panel and later phases read the session-level copy.
+  if (vendorNames.length) {
+    const report = Object.values(vendors).find((v) => v?.company_report)?.company_report;
+    setters.setSelectedCompanyReport?.(report || null);
+  }
   const shelfEntries = extractVendorShelfEntries(vendors);
   const vendorStageHint = inferVendorStageFromVendors(vendors);
   const lettersFromVendors = extractLettersFromVendors(vendors);

@@ -1,6 +1,7 @@
 import { fetchWithHeartbeat } from "./apiHelpers";
 import { createTextDiff } from "./diff";
 import { buildAutocompletePlanAiLetter, sectionsToProposalText } from "./autocompleteEditor";
+import { markOpportunityDone } from "./opportunityCache";
 
 /**
  * Persist a letter document to the backend.
@@ -95,6 +96,8 @@ export async function persistLetterDocument({
   const data = result.data;
   const warnings = Array.isArray(data.warnings) ? data.warnings : [];
   const newDocumentId = data?.document?.id || null;
+  // The server marked the job this letter came from done.
+  if (data?.opportunity_id) markOpportunityDone(data.opportunity_id);
 
   return { documentId: documentId || newDocumentId, warnings };
 }

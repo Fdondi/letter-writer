@@ -47,6 +47,9 @@ interface OpportunityStore {
     /** Approves a proposed or skipped job ([OpportunityRules.planApprove]); queues it when its text is already there. */
     suspend fun approve(sub: String, id: String): CaptureOutcome
 
+    /** Sets the user's own 1–5 [score] (`fit_score_user`); the desktop drafts the highest scored jobs first. */
+    suspend fun rate(sub: String, id: String, score: Double)
+
     /**
      * Moves a job from one of [from] to [to] and writes [fields] (plain values) with it.
      * Throws when the job has meanwhile moved to another state.
@@ -134,7 +137,7 @@ object OpportunityRules {
             val message = if (capture != null) {
                 "Saved. The desktop drafts it on its next run."
             } else {
-                "Link saved. Add the posting text under Job pipeline → Needs text."
+                "Link saved under Job pipeline → To review; it needs its posting text before it can be approved."
             }
             return CapturePlan(id, fields, merge = false, CaptureOutcome(id, status, message))
         }
@@ -221,7 +224,7 @@ object OpportunityRules {
         val (status, message) = if (existing.captureText.isNotBlank()) {
             OpportunityStatus.CAPTURED to "Approved. The posting text is already here, so the desktop drafts it on its next run."
         } else {
-            OpportunityStatus.APPROVED to "Approved. Add the posting text under Job pipeline → Needs text."
+            OpportunityStatus.APPROVED to "Approved, but it has no posting text yet: capture it in Firefox or paste it under Job pipeline → To review."
         }
         val fields = mapOf("status" to status.key, "skip_reason" to null, "updated_at" to now)
         return CapturePlan(id, fields, merge = true, CaptureOutcome(id, status, message))
@@ -296,6 +299,11 @@ class FirestoreOpportunityStore(private val db: () -> FirebaseFirestore) : Oppor
             plan.fields?.let { tx.set(ref, it, SetOptions.merge()) }
             plan.outcome
         }.await()
+    }
+
+    override suspend fun rate(sub: String, id: String, score: Double) {
+        // The rules check ownership and the 1–5 range.
+        collection().document(id).update(mapOf("fit_score_user" to score, "updated_at" to Timestamp.now())).await()
     }
 
     override suspend fun transition(

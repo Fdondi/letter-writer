@@ -892,7 +892,12 @@ def detach_run_captured(argv: Sequence[str], popen=None) -> Dict[str, Any]:
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **(
+                # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                {"creationflags": 0x00000008 | 0x00000200}
+                if os.name == "nt"
+                else {"start_new_session": True}
+            ),
         )
     pid_file.write_text(str(proc.pid), encoding="utf-8")
     return {"detached": proc.pid, "log": log_path.relative_to(REPO_ROOT).as_posix()}
@@ -902,6 +907,12 @@ def _running_pid(pid_file: Path) -> Optional[int]:
     """The pid in ``pid_file`` when that process is still alive."""
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
+        if os.name == "nt":
+            # os.kill(pid, 0) would terminate the process on Windows.
+            import subprocess
+
+            listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+            return pid if f" {pid} " in listing else None
         os.kill(pid, 0)
         return pid
     except (OSError, ValueError):

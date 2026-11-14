@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { clearOAuthRedirectCooldown } from "../utils/googleOAuthRedirect";
+import { clearOpportunityCache } from "../utils/opportunityCache";
 import {
   AUTH_SESSION_RESTORED_EVENT,
   reportSessionExpired,
@@ -65,6 +66,7 @@ export default function AuthButton() {
       });
       console.log("Logout response:", result);
       clearOAuthRedirectCooldown();
+      clearOpportunityCache();
       window.location.reload();
     } catch (e) {
       console.error("Failed to logout:", e);

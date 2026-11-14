@@ -50,6 +50,12 @@ class InMemoryOpportunityStore(
         plan.outcome
     }
 
+    override suspend fun rate(sub: String, id: String, score: Double) = lock.withLock {
+        val existing = get(sub, id) ?: throw NoSuchElementException("Job $id no longer exists.")
+        require(score in 1.0..5.0) { "A score is 1 to 5." }
+        docs.value = docs.value + (id to merge(existing, mapOf("fit_score_user" to score, "updated_at" to now())))
+    }
+
     override suspend fun transition(
         sub: String,
         id: String,

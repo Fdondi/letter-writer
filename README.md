@@ -134,8 +134,10 @@ Reading job alerts and application replies from Gmail is experimental and not us
    rewrite** each draft (0, 1 or 2; default 1) and whether it should **comment the last version**
    (default on), and choose **Send to the desktop**. In the browser, the extension queues the open posting
    (Options page: off opens the intake tab instead, for interactive extraction); in the web
-   app, **Jobs → Add a job by hand**. The job is saved in Firestore as **captured** (a bare link waits
-   as **needs text** until you add the posting text).
+   app, **Jobs → Add a job by hand**. The job is saved in Firestore as **captured**. A bare link is downloaded
+   first; a site that can't or may not be downloaded (LinkedIn) opens in Firefox instead, where the
+   extension captures the posting. A proposal without its text shows the downloaded text before you
+   approve it, or offers **Capture in Firefox**: capturing it is the approval.
 2. **The desktop rates it, then drafts the best ones.** Every 3 hours a timer on this computer runs
    `letter_writer.batch daemon --once`, one wake of the pipeline:
    - every **captured** job is extracted (company, title, competences, similar letters) and moved
@@ -155,7 +157,9 @@ Reading job alerts and application replies from Gmail is experimental and not us
    competences and gaps, and can change the rating — your rating decides which jobs are drafted
    first. **Jobs → Archived** shows the jobs that waited too long; **Re-enable** brings one back,
    optionally with a new fit estimate. On the phone the same queues are the **Rated** and **Done**
-   (archived) tabs of the job pipeline. Skipping works from any of these states.
+   (archived) tabs of the job pipeline, and every job whose posting text is in (To review, Queued,
+   Rated) has a **Your score** row of five stars: your score replaces the computed one. Skipping
+   works from any of these states.
 4. **You finish it.** In the app (**Job pipeline → Ready → Open the drafts**) the **Final** tab shows
    each vendor's letter paragraph by paragraph, with its comments on the paragraph they quote
    (highlighted) or on the whole letter. Add a paragraph as it is, or **Redraft** it right away with
@@ -219,6 +223,11 @@ The phone and the desktop never connect to each other; both only read and write 
    systemctl --user enable --now letter-opportunities.timer
    ```
    Log: `temp/opportunities/routine.log`. Stop with `systemctl --user disable --now letter-opportunities.timer`.
+
+**On Windows** (the permanent home of the timer): `scripts\opportunities\install.ps1 venv`, then
+`scripts\opportunities\install.ps1 timer` registers the Task Scheduler task `LetterOpportunities`
+(runs while you are logged in; a missed run happens on wake; same log). Stop it with
+`install.ps1 remove`. Run it on one machine only; stop the systemd timer elsewhere.
 
 By hand instead of the timer: `.venv/bin/python -m letter_writer.batch run-captured`, or
 `scripts/opportunities/install.sh skill` and then `/letter-opportunities` in Claude Code started in

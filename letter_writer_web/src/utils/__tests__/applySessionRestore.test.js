@@ -130,6 +130,21 @@ describe("applyRestoredSessionState", () => {
     });
   });
 
+  it("restores the company report the vendors were written with", () => {
+    const setSelectedCompanyReport = jest.fn();
+    applyRestoredSessionState(
+      {
+        vendors: {
+          openai: { draft_letter: "Dear hiring manager" },
+          anthropic: { company_report: "Acme builds rockets", draft_letter: "Sehr geehrte" },
+        },
+      },
+      { setExtractedData: jest.fn(), setSelectedCompanyReport },
+      { forceAssembly: true }
+    );
+    expect(setSelectedCompanyReport).toHaveBeenCalledWith("Acme builds rockets");
+  });
+
   it("forceAssembly keeps the inferred stage when nothing was drafted", () => {
     const setters = {
       setPhaseSessionId: jest.fn(),

@@ -137,7 +137,7 @@ def run_cli(argv: List[str], stdin_text: str, timeout_s: float, cwd: str, env: D
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",  # Windows would default to cp1252 and mangle accents and dashes
         cwd=cwd,
         env=env,
     )

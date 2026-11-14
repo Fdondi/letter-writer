@@ -25,6 +25,15 @@ object JobPageFetcher {
 
     data class Page(val url: String, val title: String, val text: String)
 
+    // shortcut: hand-kept list of sites whose terms forbid automated access; check robots.txt instead if it grows.
+    private val NO_AUTOMATED_ACCESS = setOf("linkedin.com", "lnkd.in")
+
+    /** False for sites whose terms forbid downloading postings automatically: those are captured in Firefox. */
+    fun mayFetch(url: String): Boolean {
+        val host = runCatching { java.net.URI(url.trim()).host }.getOrNull()?.lowercase() ?: return false
+        return NO_AUTOMATED_ACCESS.none { host == it || host.endsWith(".$it") }
+    }
+
     /** The URL when the shared text is just a link (share sheets often add a title line before it). */
     fun urlIn(shared: String): String? {
         val t = shared.trim()
@@ -35,6 +44,7 @@ object JobPageFetcher {
     }
 
     suspend fun fetch(url: String): Page {
+        check(mayFetch(url)) { "This site does not allow automated downloads." }
         val html = Http.getText("Job page", url, mapOf("User-Agent" to "Mozilla/5.0 (Android) LetterWriter"))
         // Parsing a large page takes long enough to stutter the UI; keep it off the main thread.
         return withContext(Dispatchers.Default) { parse(url, html) }

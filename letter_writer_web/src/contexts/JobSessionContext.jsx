@@ -400,6 +400,7 @@ export function JobSessionProvider({ children }) {
       setPointOfContact,
       setShowPointOfContact,
       setExtractedData,
+      setSelectedCompanyReport,
     }),
     []
   );

@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import OpportunitiesPage, { tabForStatus } from "../OpportunitiesPage";
 import { fetchWithHeartbeat } from "../../utils/apiHelpers";
+import { markOpportunityDone } from "../../utils/opportunityCache";
 
 jest.mock("../../utils/apiHelpers", () => ({
   fetchWithHeartbeat: jest.fn(),
@@ -10,7 +11,7 @@ jest.mock("../../utils/apiHelpers", () => ({
 
 // One job per tab, as the backend lists them (no capture text in lists).
 const JOBS = [
-  { id: "p1", status: "proposed", title: "Proposed Engineer", company: "Alpha AG", location: "Zug", source: "jobs.ch", url: "https://www.jobs.ch/x" },
+  { id: "p1", status: "proposed", title: "Proposed Engineer", company: "Alpha AG", location: "Zug", source: "jobs.ch", url: "https://www.jobs.ch/x", has_capture: true },
   { id: "a1", status: "approved", title: "Waiting Engineer", company: "Beta AG", url: "https://www.linkedin.com/jobs/view/1" },
   { id: "c1", status: "captured", title: "Queued Engineer", company: "Gamma AG" },
   {
@@ -71,6 +72,7 @@ function mockList(jobs = JOBS) {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   mockList();
   fetchWithHeartbeat.mockReset();
   fetchWithHeartbeat.mockResolvedValue({ data: { status: "ok", message: "Done." } });
@@ -79,8 +81,9 @@ beforeEach(() => {
 test("tabs count jobs by status and open on the first tab with work", async () => {
   render(<OpportunitiesPage />);
   expect(await screen.findByText("Proposed Engineer")).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Proposed (1)" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: "Needs text (1)" })).toBeInTheDocument();
+  // The legacy "approved" job (no text yet) is reviewed with the proposals: there is no "Needs text" step.
+  expect(screen.getByRole("tab", { name: "Proposed (2)" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("tab", { name: /Needs text/ })).not.toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Drafting (2)" })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Ready (1)" })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Rated (2)" })).toBeInTheDocument();
@@ -100,8 +103,10 @@ test("each tab renders its jobs and actions", async () => {
   expect(within(proposed).getByRole("link", { name: "Proposed Engineer" })).toHaveAttribute("rel", "noopener noreferrer");
   expect(within(proposed).getByRole("button", { name: "Approve" })).toBeInTheDocument();
 
-  await user.click(screen.getByRole("tab", { name: /Needs text/ }));
-  expect(within(screen.getByTestId("opportunity-a1")).getByRole("button", { name: "Paste text" })).toBeInTheDocument();
+  const textless = screen.getByTestId("opportunity-a1");
+  expect(within(textless).getByRole("button", { name: "Paste text" })).toBeInTheDocument();
+  expect(within(textless).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(within(textless).getByText(/open the posting in Firefox/)).toBeInTheDocument();
 
   await user.click(screen.getByRole("tab", { name: /Drafting/ }));
   expect(screen.getByText("queued for the next desktop run")).toBeInTheDocument();
@@ -135,12 +140,11 @@ test("approve, skip with a reason, and paste text call the API and reload", asyn
   await user.click(screen.getByRole("button", { name: "Approve" }));
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/approve/", { method: "POST", body: "{}" });
 
-  await user.click(screen.getByRole("button", { name: "Skip" }));
+  await user.click(within(screen.getByTestId("opportunity-p1")).getByRole("button", { name: "Skip" }));
   await user.click(screen.getByRole("button", { name: "Location" }));
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/skip/", { method: "POST", body: JSON.stringify({ reason: "Location" }) });
 
-  await user.click(screen.getByRole("tab", { name: /Needs text/ }));
-  await user.click(screen.getByRole("button", { name: "Paste text" }));
+  await user.click(within(screen.getByTestId("opportunity-a1")).getByRole("button", { name: "Paste text" }));
   await user.type(screen.getByLabelText("Posting text"), "Full posting");
   await user.click(screen.getByRole("button", { name: "Send to the desktop" }));
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/a1/capture/", { method: "POST", body: JSON.stringify({ text: "Full posting" }) });
@@ -227,6 +231,25 @@ test("an empty or failing list renders instead of crashing", async () => {
   global.fetch = jest.fn(() => Promise.resolve({ ok: false, status: 503, text: () => Promise.resolve("Firestore unavailable") }));
   render(<OpportunitiesPage />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Firestore unavailable");
+});
+
+test("the tab's last list shows while a slow refresh runs, with a finished letter's job done", async () => {
+  const { unmount } = render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  unmount();
+  markOpportunityDone("r1");
+
+  let respond;
+  global.fetch = jest.fn(() => new Promise((resolve) => (respond = resolve)));
+  render(<OpportunitiesPage />);
+  // No wait for the server: the cached list, with the saved letter's job moved to Applied.
+  expect(screen.getByText("Proposed Engineer")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Ready (0)" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Applied (2)" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Refreshing…" })).toBeInTheDocument();
+
+  respond({ ok: true, json: () => Promise.resolve({ opportunities: JOBS }) });
+  expect(await screen.findByRole("tab", { name: "Ready (1)" })).toBeInTheDocument();
 });
 
 test("tabForStatus", () => {

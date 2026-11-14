@@ -221,6 +221,17 @@ describe("opportunities (job pipeline)", () => {
     await assertFails(updateDoc(doc(db, "opportunities", "proposed"), { canonical_key: "linkedin:9" }));
   });
 
+  test("my own 1-5 score can be set in any state but drafting, and nothing else with it", async () => {
+    const db = googleUser(ME);
+    await assertSucceeds(updateDoc(doc(db, "opportunities", "ready"), { fit_score_user: 4, updated_at: 1 }));
+    await assertSucceeds(updateDoc(doc(db, "opportunities", "proposed"), { fit_score_user: 2.5 }));
+    await assertFails(updateDoc(doc(db, "opportunities", "proposed"), { fit_score_user: 6 }));
+    await assertFails(updateDoc(doc(db, "opportunities", "proposed"), { fit_score_user: "5" }));
+    await assertFails(updateDoc(doc(db, "opportunities", "ready"), { fit_score_user: 4, status: "rated" }));
+    await assertFails(updateDoc(doc(db, "opportunities", "drafting"), { fit_score_user: 4 }));
+    await assertFails(updateDoc(doc(googleUser(OTHER), "opportunities", "proposed"), { fit_score_user: 4 }));
+  });
+
   test("a job the desktop is drafting cannot be touched", async () => {
     await assertFails(updateDoc(doc(googleUser(ME), "opportunities", "drafting"), { status: "skipped" }));
   });

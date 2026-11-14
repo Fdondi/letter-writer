@@ -296,7 +296,8 @@ def has_capture_text(data: Dict[str, Any]) -> bool:
 
 
 # Approving a proposal: a job that already has its posting text (an alert whose site gave the text
-# directly) is queued for drafting; any other waits under "Needs text".
+# directly) is queued for drafting; any other becomes ``approved``, a legacy wait the web and phone
+# show under review again (their UIs approve only with text: downloaded, pasted or captured in Firefox).
 APPROVED_MESSAGE = "Approved. Paste the posting text when you have it."
 QUEUED_MESSAGE = "Approved. The posting text is already here, so the desktop drafts it on its next run."
 

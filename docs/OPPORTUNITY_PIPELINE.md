@@ -4,7 +4,7 @@ Design and reasons: `OPPORTUNITY_PIPELINE_PLAN.md`. This page is how to set it u
 
 ```
 phone / extension / web ──send──▶ captured ──timer: daemon --once──▶ rated ──best under the 24h cap──▶ drafting ──▶ ready ──open/save──▶ done
-        (bare link: approved, "needs text")            │                        └──▶ failed (retry)
+        (bare link: downloaded, else Firefox captures) │                        └──▶ failed (retry)
                                                          └── older than 3 days ──▶ archived (re-enable from the web)
 ```
 
@@ -43,7 +43,9 @@ the same defaults), `run-captured [--max-jobs N] [--vendors a,b] [--rewrite-roun
 Web API additions: `POST /api/opportunities/{id}/rate/ {score|null}` sets or clears the user's fit
 estimate (shown and sorted by instead of the computed one); `POST /api/opportunities/{id}/reenable/ {score?}`
 moves an archived job back to `rated` with a fresh archive window. The web app shows the queues
-under **Jobs → Rated** (editable rating) and **Jobs → Archived** (re-enable).
+under **Jobs → Rated** (editable rating, also on queued jobs under **Drafting**) and **Jobs → Archived**
+(re-enable). The phone writes `fit_score_user` directly (stars on every not-yet-drafted job with
+posting text); the Firestore rules allow that one field, 1–5, in any status but `drafting`.
 
 ## Costs
 

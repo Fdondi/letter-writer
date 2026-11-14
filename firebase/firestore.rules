@@ -85,10 +85,14 @@ service cloud.firestore {
         && request.resource.data.status in ['approved', 'captured'];
       allow update: if isOwner(resource.data.user_id)
         && resource.data.status != 'drafting'
-        && phoneSetsStatus(request.resource.data.status)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
-             ['status', 'capture', 'skip_reason', 'updated_at', 'vendors_requested', 'url', 'document_id',
-              'rewrite_rounds', 'final_feedback']);
+        && ((phoneSetsStatus(request.resource.data.status)
+             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+                  ['status', 'capture', 'skip_reason', 'updated_at', 'vendors_requested', 'url', 'document_id',
+                   'rewrite_rounds', 'final_feedback']))
+            // The user's own 1–5 score (`fit_score_user`), in any status: the desktop drafts the highest first.
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fit_score_user', 'updated_at'])
+                && request.resource.data.fit_score_user is number
+                && request.resource.data.fit_score_user >= 1 && request.resource.data.fit_score_user <= 5));
       allow delete: if false;
 
       match /state/{docId} {

@@ -1,6 +1,10 @@
 package io.github.fdondi.letterwriter.ui.intake
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -160,9 +164,10 @@ private fun VendorPicker(graph: AppGraph, selected: List<String>, onChange: (Lis
 }
 
 /**
- * Puts the posting in the desktop pipeline (`opportunities`): text becomes a `captured` job, a bare link an
- * `approved` one that waits for its text. [fetchedUrl] is set when [text] was downloaded from that link.
- * Returns the line to show the user; never throws.
+ * Puts the posting in the desktop pipeline (`opportunities`) as a `captured` job. A bare link is downloaded
+ * first; when that is impossible or not allowed, the link opens in Firefox, whose capture extension sends the
+ * page back to this app (QueueCaptureActivity), and nothing is saved here. [fetchedUrl] is set when [text]
+ * was downloaded from that link. Returns the line to show the user; never throws.
  */
 suspend fun sendToPipeline(
     graph: AppGraph,
@@ -171,13 +176,23 @@ suspend fun sendToPipeline(
     vendors: List<String>,
     rewriteRounds: Int? = null,
     finalFeedback: Boolean? = null,
-): String =
-    try {
-        val linkOnly = if (fetchedUrl.isEmpty()) JobPageFetcher.urlIn(text) else null
+): String {
+    val linkOnly = if (fetchedUrl.isEmpty()) JobPageFetcher.urlIn(text) else null
+    val page = linkOnly?.let { url ->
+        try {
+            JobPageFetcher.fetch(url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { openInFirefox(graph.app, url) }
+            return "Could not download the posting (${VendorFlowEngine.describe(e)}). Send it from Firefox with the Letter Writer Capture extension."
+        }
+    }
+    return try {
         val base = CaptureRequest(text = text.trim(), url = "", via = "share_text", vendorsRequested = vendors, rewriteRounds = rewriteRounds, finalFeedback = finalFeedback)
         val request = when {
             fetchedUrl.isNotEmpty() -> base.copy(url = fetchedUrl, via = "share_url")
-            linkOnly != null -> base.copy(text = "", url = linkOnly, via = "share_url")
+            page != null -> base.copy(text = page.text, url = page.url, via = "share_url")
             // Links inside a pasted posting (company site, apply page) don't identify the job; the text does.
             else -> base
         }
@@ -187,6 +202,24 @@ suspend fun sendToPipeline(
     } catch (e: Exception) {
         "Could not send the job to the desktop: ${VendorFlowEngine.describe(e)}"
     }
+}
+
+/** Firefox builds, release first: the ones that run the Letter Writer Capture extension. */
+private val FIREFOX_PACKAGES = listOf("org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fenix")
+
+/** Opens [url] in Firefox, where the capture extension can send the posting here; the default browser without Firefox. */
+fun openInFirefox(context: Context, url: String) {
+    val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    for (pkg in FIREFOX_PACKAGES) {
+        try {
+            context.startActivity(Intent(view).setPackage(pkg))
+            return
+        } catch (e: ActivityNotFoundException) {
+            // not installed: try the next build
+        }
+    }
+    context.startActivity(view)
+}
 
 /**
  * Every vendor a new letter can use: the API vendors and the desktop's local model. Anthropic is one
@@ -324,7 +357,7 @@ private fun NewLetterForm(graph: AppGraph, initialText: String, onConsumedShare:
     }
     Text(
         when {
-            url != null -> "Draft here needs the posting text: fetch the page or paste it. The desktop takes a bare link; it waits under Job pipeline → Needs text."
+            url != null -> "Draft here needs the posting text: fetch the page or paste it. Send to the desktop downloads it itself, or opens the link in Firefox for the capture extension."
             here.isEmpty() -> "None of the picked vendors has an API key on this phone, so only the desktop can draft. Add keys in Settings → API keys."
             else -> "Draft here writes now on this phone. Send to the desktop drafts on its next run; open the result under Job pipeline → Ready."
         },

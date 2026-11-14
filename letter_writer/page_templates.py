@@ -244,7 +244,7 @@ def _is_job_posting(item: dict) -> bool:
 def _load_json_ld_scripts(soup: BeautifulSoup) -> List[Any]:
     out: List[Any] = []
     for script in soup.find_all("script"):
-        t = (script.get("type") or "").lower()
+        t = str(script.get("type") or "").lower()
         if "ld+json" not in t:
             continue
         raw = (script.string or script.get_text() or "").strip()

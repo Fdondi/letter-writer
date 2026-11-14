@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
+import { readOpportunityCache, writeOpportunityCache } from "../utils/opportunityCache";
 
 /**
  * Jobs from the opportunity pipeline (OPPORTUNITY_PIPELINE_PLAN.md §4.8): triage alert proposals,
  * attach posting text, and craft the final letter from the drafts the desktop batch wrote.
  */
 export const TABS = [
-  { key: "proposed", label: "Proposed", statuses: ["proposed"] },
-  { key: "waiting", label: "Needs text", statuses: ["approved"] },
+  // "approved" is the retired "needs text" wait: such jobs are reviewed again like proposals without text.
+  { key: "proposed", label: "Proposed", statuses: ["proposed", "approved"] },
   { key: "rated", label: "Rated", statuses: ["rated"] },
   { key: "drafting", label: "Drafting", statuses: ["captured", "drafting", "failed"] },
   { key: "ready", label: "Ready", statuses: ["ready"] },
@@ -45,7 +46,7 @@ export function outcomeChips(outcome) {
   return chips;
 }
 
-export const SKIP_REASONS = ["Not my field", "Too junior", "Too senior", "Location", "Language", "Not interested"];
+export const SKIP_REASONS = ["Not my field", "Too junior", "Too senior", "Location", "Language", "Not interested", "No longer available"];
 
 const STATUS_LABELS = {
   proposed: "proposed",
@@ -119,7 +120,7 @@ function Chip({ children, tone = "neutral" }) {
   );
 }
 
-/** The rated queue's rating: the desktop's weighted competence match, editable per job. */
+/** A queued or rated job's rating: the desktop's weighted competence match, or the score you give it after reading the posting. */
 function FitRating({ opp, busy, onAction }) {
   const effective = effectiveFit(opp);
   const overridden = opp.fit_score_user != null;
@@ -227,7 +228,7 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
           <div style={{ fontSize: 12, opacity: 0.7, marginTop: 2 }}>{STATUS_LABELS[status] || status}</div>
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-start" }}>
-          {(status === "proposed" || status === "skipped") && (
+          {(status === "proposed" || status === "skipped") && opp.has_capture && (
             <button type="button" disabled={busy} style={buttonStyle(true, busy)} onClick={() => onAction("approve", opp)}>
               Approve
             </button>
@@ -287,7 +288,7 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
           ))}
         </div>
       )}
-      {status === "rated" && <FitRating opp={opp} busy={busy} onAction={onAction} />}
+      {(status === "captured" || status === "rated") && <FitRating opp={opp} busy={busy} onAction={onAction} />}
       {status === "archived" && (
         <>
           {opp.archive_reason && <div style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>{opp.archive_reason}</div>}
@@ -313,6 +314,11 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
       {opp.history_note && status === "proposed" && <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>{opp.history_note}</div>}
       {opp.has_capture && (status === "proposed" || status === "skipped") && (
         <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>Posting text included: approving queues it for drafting.</div>
+      )}
+      {!opp.has_capture && (status === "proposed" || status === "approved") && (
+        <div style={{ fontSize: 12, opacity: 0.8, marginTop: 4 }}>
+          No posting text yet: open the posting in Firefox and send it with the Letter Writer Capture extension, or paste it. Either approves it.
+        </div>
       )}
       {outcomeChips(opp.outcome).length > 0 && (
         <div style={{ marginTop: 6, fontSize: 13 }}>
@@ -373,9 +379,11 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
 
 /** The user's jobs from `/api/opportunities/`, with per-stage counts. */
 export function useOpportunities() {
-  const [items, setItems] = useState([]);
+  // The tab's last list shows at once; `load` refreshes it in the background.
+  const [cached] = useState(readOpportunityCache);
+  const [items, setItems] = useState(cached || []);
   const [loading, setLoading] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(cached !== null);
   const [error, setError] = useState(null);
 
   const load = useCallback(async () => {
@@ -388,7 +396,9 @@ export function useOpportunities() {
         throw new Error(detail || `Failed to list jobs (${res.status})`);
       }
       const data = await res.json();
-      setItems(Array.isArray(data.opportunities) ? data.opportunities : []);
+      const list = Array.isArray(data.opportunities) ? data.opportunities : [];
+      writeOpportunityCache(list);
+      setItems(list);
     } catch (e) {
       setError(e?.message || "Failed to list jobs");
     } finally {
