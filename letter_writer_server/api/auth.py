@@ -30,6 +30,7 @@ oauth.register(
     client_kwargs={
         'scope': 'openid email',
         'prompt': 'select_account',
+        'code_challenge_method': 'S256',  # PKCE; authlib keeps the verifier in the session
     }
 )
 

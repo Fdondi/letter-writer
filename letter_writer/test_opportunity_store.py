@@ -81,6 +81,15 @@ def test_upsert_proposed_merges_and_never_downgrades(opportunity_store):
     assert doc["alert_message_ids"] == ["m1", "m2"]
 
 
+def test_approving_stores_the_incipit_and_outline(opportunity_store):
+    store = opportunity_store
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, title="Engineer", text="Full posting")
+    store.approve(opp_id, user_id=USER, guidance=ops.guidance_fields("  Hello  ", "", ))
+    doc = store.get(opp_id)
+    assert doc["incipit"] == "Hello" and "outline" not in doc
+    assert ops.guidance_fields(None, "x" * 5000) == {"outline": "x" * ops.MAX_GUIDANCE_CHARS}
+
+
 def test_proposal_with_text_is_queued_when_approved(opportunity_store):
     store = opportunity_store
     with_text, _ = store.upsert_proposed(USER, url=JOB_URL, title="Engineer", text="  Full posting  ", html="<p>Full posting</p>")

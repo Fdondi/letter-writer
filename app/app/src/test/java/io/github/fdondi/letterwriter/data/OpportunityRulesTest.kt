@@ -4,6 +4,7 @@ import com.google.firebase.Timestamp
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -106,6 +107,17 @@ class OpportunityRulesTest {
 
     private fun withText(job: Opportunity, text: String) =
         Opportunity(job.id, JsonObject(job.data + ("capture" to JsonObject(mapOf("text" to JsonPrimitive(text), "via" to JsonPrimitive("alert"))))))
+
+    @Test
+    fun approvalCarriesTheIncipitAndOutline() {
+        val guidance = Guidance(incipit = " Dear team, ", outline = "")
+        val approved = OpportunityRules.planApprove(sub, withText(existing("proposed"), "Full posting"), "id", now, guidance)
+        assertEquals("Dear team,", approved.fields!!["incipit"])
+        assertFalse(approved.fields!!.containsKey("outline"))
+        val attached = OpportunityRules.planAttach(sub, existing("proposed"), "id", "Full posting", "share_url", now, Guidance(outline = "Stack first"))
+        assertEquals("Stack first", attached.fields!!["outline"])
+        assertFalse(OpportunityRules.planApprove(sub, existing("proposed"), "id", now).fields!!.containsKey("incipit"))
+    }
 
     @Test
     fun approvingAProposalWithItsTextQueuesIt() {

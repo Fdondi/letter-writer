@@ -38,14 +38,14 @@ class InMemoryOpportunityStore(
         plan.outcome
     }
 
-    override suspend fun attachCapture(sub: String, id: String, text: String, via: String): CaptureOutcome = lock.withLock {
-        val plan = OpportunityRules.planAttach(sub, docs.value[id], id, text, via, now())
+    override suspend fun attachCapture(sub: String, id: String, text: String, via: String, guidance: Guidance): CaptureOutcome = lock.withLock {
+        val plan = OpportunityRules.planAttach(sub, docs.value[id], id, text, via, now(), guidance)
         apply(plan)
         plan.outcome
     }
 
-    override suspend fun approve(sub: String, id: String): CaptureOutcome = lock.withLock {
-        val plan = OpportunityRules.planApprove(sub, docs.value[id], id, now())
+    override suspend fun approve(sub: String, id: String, guidance: Guidance): CaptureOutcome = lock.withLock {
+        val plan = OpportunityRules.planApprove(sub, docs.value[id], id, now(), guidance)
         apply(plan)
         plan.outcome
     }

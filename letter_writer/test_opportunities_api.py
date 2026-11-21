@@ -79,6 +79,13 @@ def test_approving_a_proposal_with_its_text_queues_it(env):
     assert res["opportunity"]["status"] == ops.CAPTURED and "next run" in res["message"]
 
 
+def test_approving_with_an_incipit_and_outline_stores_them(env):
+    client, _, store = env
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, title="Engineer", text="Full posting")
+    res = client.post(f"/api/opportunities/{opp_id}/approve/", json={"incipit": "Dear team,", "outline": "Stack first"}).json()
+    assert (res["opportunity"]["incipit"], res["opportunity"]["outline"]) == ("Dear team,", "Stack first")
+
+
 def test_other_users_jobs_are_not_found(env):
     client, _, store = env
     other, _ = store.upsert_proposed("someone-else", url="https://example.com/other")
@@ -135,6 +142,15 @@ def test_done_links_the_saved_letter(env):
     assert store.get(opp_id)["document_id"] == "doc-1"
     assert api.SESSION_OPPORTUNITY_KEY not in session
     assert client.post(f"/api/opportunities/{opp_id}/done/", json={"document_id": "doc-2"}).status_code == 409
+
+
+def test_done_without_letter_skips_drafting(env):
+    client, _, store = env
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL)
+    res = client.post(f"/api/opportunities/{opp_id}/done/", json={"no_letter": True})
+    assert res.status_code == 200
+    opp = store.get(opp_id)
+    assert opp["status"] == ops.DONE and opp["no_letter"] is True
 
 
 def test_retry_failed(env):

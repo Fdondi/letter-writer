@@ -8,6 +8,8 @@ Per-language CEFR levels and instructions live in Firestore `personal_data.defau
 
 Update version in: `letter_writer_web/public/app-version.txt`
 
+Every change that ships (web, server, batch, phone app, extension) bumps it in the same change: a new top line, minor for features, patch for fixes. Several changes before one commit share one bump: extend the top line if it is not committed yet. The Android `versionCode`/`versionName` are derived from this file by `app/app/build.gradle.kts`, so there is nothing else to bump.
+
 (changelog, newest first: `<major.minor.patch> - <description>` per line; UI shows only the first line's version; loader: `letter_writer_web/src/appVersion.js`)
 
 `AGENT.md` is documentation only — changing it does not change the reported app version.

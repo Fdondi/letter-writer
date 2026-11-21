@@ -212,6 +212,10 @@ describe("opportunities (job pipeline)", () => {
     await assertSucceeds(updateDoc(doc(db, "opportunities", "proposed"), { status: "approved", updated_at: 1 }));
     await assertSucceeds(updateDoc(doc(db, "opportunities", "proposed"), { status: "captured", capture: { text: "posting" } }));
     await assertSucceeds(updateDoc(doc(db, "opportunities", "ready"), { status: "done", document_id: "doc1" }));
+    // Approving with the opening and outline the drafts follow.
+    await assertSucceeds(updateDoc(doc(db, "opportunities", "proposed"), { status: "approved", incipit: "Dear team,", outline: "Stack first", skip_reason: null }));
+    // Approving a job that needs no cover letter.
+    await assertSucceeds(updateDoc(doc(db, "opportunities", "proposed"), { status: "done", no_letter: true, skip_reason: null }));
     // Sending the posting again with other desktop settings.
     await assertSucceeds(updateDoc(doc(db, "opportunities", "proposed"), { status: "captured", capture: { text: "p" }, rewrite_rounds: 2, final_feedback: false }));
     await assertFails(updateDoc(doc(db, "opportunities", "proposed"), { status: "ready" }));

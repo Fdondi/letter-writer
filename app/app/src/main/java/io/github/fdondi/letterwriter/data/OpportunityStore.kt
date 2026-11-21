@@ -25,6 +25,22 @@ data class CaptureRequest(
     val finalFeedback: Boolean? = null,
 )
 
+/**
+ * What the user wants the drafts to start with ([incipit]) and follow ([outline]), given when
+ * approving a job; the desktop passes both to the model (`incipit` / `outline` on the job).
+ */
+data class Guidance(val incipit: String = "", val outline: String = "") {
+    /** Only the non-blank parts, trimmed and capped as the web API caps them. */
+    fun fields(): Map<String, Any?> = buildMap {
+        if (incipit.isNotBlank()) put("incipit", incipit.trim().take(MAX_CHARS))
+        if (outline.isNotBlank()) put("outline", outline.trim().take(MAX_CHARS))
+    }
+
+    companion object {
+        const val MAX_CHARS = 4000
+    }
+}
+
 data class CaptureOutcome(val id: String, val status: OpportunityStatus, val message: String)
 
 /**
@@ -42,10 +58,10 @@ interface OpportunityStore {
     suspend fun capture(sub: String, request: CaptureRequest): CaptureOutcome
 
     /** Attaches posting [text] to job [id] and queues it for drafting ([OpportunityRules.planUpdate]). */
-    suspend fun attachCapture(sub: String, id: String, text: String, via: String): CaptureOutcome
+    suspend fun attachCapture(sub: String, id: String, text: String, via: String, guidance: Guidance = Guidance()): CaptureOutcome
 
     /** Approves a proposed or skipped job ([OpportunityRules.planApprove]); queues it when its text is already there. */
-    suspend fun approve(sub: String, id: String): CaptureOutcome
+    suspend fun approve(sub: String, id: String, guidance: Guidance = Guidance()): CaptureOutcome
 
     /** Sets the user's own 1–5 [score] (`fit_score_user`); the desktop drafts the highest scored jobs first. */
     suspend fun rate(sub: String, id: String, score: Double)
@@ -179,7 +195,7 @@ object OpportunityRules {
             if (current != OpportunityStatus.PROPOSED && current != OpportunityStatus.SKIPPED) {
                 return unchanged("This job is already in the pipeline.")
             }
-            return approvePlan(existing, now)
+            return approvePlan(existing, now, settings)
         }
         check(current in RECAPTURABLE)
         val fields = linkedMapOf<String, Any?>(
@@ -199,34 +215,34 @@ object OpportunityRules {
         return CapturePlan(id, fields, merge = true, CaptureOutcome(id, OpportunityStatus.CAPTURED, message))
     }
 
-    fun planAttach(sub: String, existing: Opportunity?, id: String, text: String, via: String, now: Timestamp): CapturePlan {
+    fun planAttach(sub: String, existing: Opportunity?, id: String, text: String, via: String, now: Timestamp, guidance: Guidance = Guidance()): CapturePlan {
         if (existing == null) throw NoSuchElementException("Job $id no longer exists.")
         require(text.isNotBlank()) { "Paste the posting text first." }
         val capture = mapOf("text" to text.trim(), "html" to null, "captured_at" to now, "via" to via)
-        return planUpdate(sub, existing, capture, "", emptyList(), now)
+        return planUpdate(sub, existing, capture, "", emptyList(), now, guidance.fields())
     }
 
     /**
      * Approving a proposed or skipped job: `captured` (queued for drafting) when it already has its
      * posting text, as when the alert's site gave it directly; else `approved`, waiting for the text.
      */
-    fun planApprove(sub: String, existing: Opportunity?, id: String, now: Timestamp): CapturePlan {
+    fun planApprove(sub: String, existing: Opportunity?, id: String, now: Timestamp, guidance: Guidance = Guidance()): CapturePlan {
         if (existing == null) throw NoSuchElementException("Job $id no longer exists.")
         if (existing.userId != sub) throw SecurityException("Opportunity $id belongs to a different user")
         if (existing.status != OpportunityStatus.PROPOSED && existing.status != OpportunityStatus.SKIPPED) {
             throw IllegalStateException("This job is now '${existing.statusText}', so it was not approved.")
         }
-        return approvePlan(existing, now)
+        return approvePlan(existing, now, guidance.fields())
     }
 
-    private fun approvePlan(existing: Opportunity, now: Timestamp): CapturePlan {
+    private fun approvePlan(existing: Opportunity, now: Timestamp, extra: Map<String, Any?> = emptyMap()): CapturePlan {
         val id = existing.id
         val (status, message) = if (existing.captureText.isNotBlank()) {
             OpportunityStatus.CAPTURED to "Approved. The posting text is already here, so the desktop drafts it on its next run."
         } else {
             OpportunityStatus.APPROVED to "Approved, but it has no posting text yet: capture it in Firefox or paste it under Job pipeline → To review."
         }
-        val fields = mapOf("status" to status.key, "skip_reason" to null, "updated_at" to now)
+        val fields = mapOf("status" to status.key, "skip_reason" to null, "updated_at" to now) + extra
         return CapturePlan(id, fields, merge = true, CaptureOutcome(id, status, message))
     }
 
@@ -279,23 +295,23 @@ class FirestoreOpportunityStore(private val db: () -> FirebaseFirestore) : Oppor
         }.await()
     }
 
-    override suspend fun attachCapture(sub: String, id: String, text: String, via: String): CaptureOutcome {
+    override suspend fun attachCapture(sub: String, id: String, text: String, via: String, guidance: Guidance): CaptureOutcome {
         val ref = collection().document(id)
         return db().runTransaction { tx ->
             val snap = tx.get(ref)
             val existing = if (snap.exists()) Opportunity(snap.id, FirestoreJson.toJsonObject(snap.data)) else null
-            val plan = OpportunityRules.planAttach(sub, existing, id, text, via, Timestamp.now())
+            val plan = OpportunityRules.planAttach(sub, existing, id, text, via, Timestamp.now(), guidance)
             plan.fields?.let { tx.set(ref, it, SetOptions.merge()) }
             plan.outcome
         }.await()
     }
 
-    override suspend fun approve(sub: String, id: String): CaptureOutcome {
+    override suspend fun approve(sub: String, id: String, guidance: Guidance): CaptureOutcome {
         val ref = collection().document(id)
         return db().runTransaction { tx ->
             val snap = tx.get(ref)
             val existing = if (snap.exists()) Opportunity(snap.id, FirestoreJson.toJsonObject(snap.data)) else null
-            val plan = OpportunityRules.planApprove(sub, existing, id, Timestamp.now())
+            val plan = OpportunityRules.planApprove(sub, existing, id, Timestamp.now(), guidance)
             plan.fields?.let { tx.set(ref, it, SetOptions.merge()) }
             plan.outcome
         }.await()

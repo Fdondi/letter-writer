@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
 import { readOpportunityCache, writeOpportunityCache } from "../utils/opportunityCache";
+// Shared with the phone app: its Gradle build bakes this file into BuildConfig.SKIP_REASONS.
+import SKIP_REASONS from "./skipReasons.json";
 
 /**
  * Jobs from the opportunity pipeline (OPPORTUNITY_PIPELINE_PLAN.md §4.8): triage alert proposals,
@@ -46,7 +48,6 @@ export function outcomeChips(outcome) {
   return chips;
 }
 
-export const SKIP_REASONS = ["Not my field", "Too junior", "Too senior", "Location", "Language", "Not interested", "No longer available"];
 
 const STATUS_LABELS = {
   proposed: "proposed",
@@ -196,6 +197,9 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
   const [skipOpen, setSkipOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [incipit, setIncipit] = useState("");
+  const [outline, setOutline] = useState("");
   const status = opp.status;
   const fit = opp.fit_summary || {};
   const failed = opp.vendors_failed || {};
@@ -225,12 +229,34 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
             )}
           </div>
           {meta && <div style={{ fontSize: 13, opacity: 0.8 }}>{meta}</div>}
-          <div style={{ fontSize: 12, opacity: 0.7, marginTop: 2 }}>{STATUS_LABELS[status] || status}</div>
+          <div style={{ fontSize: 12, opacity: 0.7, marginTop: 2 }}>{status === "done" && opp.no_letter ? "no letter needed" : STATUS_LABELS[status] || status}</div>
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-start" }}>
           {(status === "proposed" || status === "skipped") && opp.has_capture && (
             <button type="button" disabled={busy} style={buttonStyle(true, busy)} onClick={() => onAction("approve", opp)}>
               Approve
+            </button>
+          )}
+          {(status === "proposed" || status === "skipped") && opp.has_capture && (
+            <button
+              type="button"
+              disabled={busy}
+              style={buttonStyle(false, busy)}
+              title="Write the opening and/or an outline the desktop's drafts will follow"
+              onClick={() => setGuideOpen((v) => !v)}
+            >
+              Incipit / outline…
+            </button>
+          )}
+          {["proposed", "approved", "skipped", "captured", "rated", "archived", "failed"].includes(status) && (
+            <button
+              type="button"
+              disabled={busy}
+              style={buttonStyle(false, busy)}
+              title="Approve without drafting a cover letter: moves the job to Applied"
+              onClick={() => onAction("done", opp, { no_letter: true })}
+            >
+              No letter needed
             </button>
           )}
           {status === "skipped" && (
@@ -347,6 +373,39 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
               {reason}
             </button>
           ))}
+        </div>
+      )}
+      {guideOpen && (
+        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+          <textarea
+            aria-label="Incipit"
+            value={incipit}
+            onChange={(e) => setIncipit(e.target.value)}
+            rows={3}
+            placeholder="Incipit: how the letter should start (optional)"
+            style={{ width: "100%", boxSizing: "border-box", fontSize: 14 }}
+          />
+          <textarea
+            aria-label="Outline"
+            value={outline}
+            onChange={(e) => setOutline(e.target.value)}
+            rows={5}
+            placeholder="Outline: what each part of the letter says (optional)"
+            style={{ width: "100%", boxSizing: "border-box", fontSize: 14 }}
+          />
+          <div>
+            <button
+              type="button"
+              disabled={busy}
+              style={buttonStyle(true, busy)}
+              onClick={() => {
+                onAction("approve", opp, { incipit, outline });
+                setGuideOpen(false);
+              }}
+            >
+              Approve with guidance
+            </button>
+          </div>
         </div>
       )}
       {pasteOpen && (
@@ -528,11 +587,15 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
           ? { reason: extra.reason }
           : action === "capture"
             ? { text: extra.text }
+            : action === "approve"
+              ? { incipit: extra.incipit, outline: extra.outline }
             : action === "rate"
               ? { score: extra.score }
               : action === "reenable"
                 ? { score: extra.score }
-                : {};
+                : action === "done"
+                  ? { no_letter: extra.no_letter }
+                  : {};
       const result = await fetchWithHeartbeat(`/api/opportunities/${opp.id}/${action}/`, {
         method: "POST",
         body: JSON.stringify(body),

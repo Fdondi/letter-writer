@@ -40,9 +40,16 @@ Batch commands: `daemon [--once] [--interval-hours H] [--daily-cap N] [--archive
 the same defaults), `run-captured [--max-jobs N] [--vendors a,b] [--rewrite-rounds 0|1|2] [--[no-]final-feedback] [--detach] [--dry-run]` (manual override), `status`, `retry <id>`,
 `seed --url … [--text-file …]`, `users`.
 
+Approving can carry an `incipit` and/or `outline` (`POST /api/opportunities/{id}/approve/ {incipit?, outline?}`;
+**Incipit / outline…** on the web, **Incipit / outline** on the phone, stored on the job, max 4000 characters each): the batch
+puts both into the plan and draft prompts as the session's `additional_user_info` (`batch.guidance_note`). Drafts already
+finished for the same posting are kept, so guidance given later only affects a redraft.
+
 Web API additions: `POST /api/opportunities/{id}/rate/ {score|null}` sets or clears the user's fit
 estimate (shown and sorted by instead of the computed one); `POST /api/opportunities/{id}/reenable/ {score?}`
-moves an archived job back to `rated` with a fresh archive window. The web app shows the queues
+moves an archived job back to `rated` with a fresh archive window; `POST /api/opportunities/{id}/done/ {no_letter: true}`
+approves a job that needs no cover letter (**No letter needed** on the web and the phone): straight to `done` with
+`no_letter: true`, never drafted. The web app shows the queues
 under **Jobs → Rated** (editable rating, also on queued jobs under **Drafting**) and **Jobs → Archived**
 (re-enable). The phone writes `fit_score_user` directly (stars on every not-yet-drafted job with
 posting text); the Firestore rules allow that one field, 1–5, in any status but `drafting`.

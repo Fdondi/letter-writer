@@ -151,6 +151,29 @@ test("approve, skip with a reason, and paste text call the API and reload", asyn
   await waitFor(() => expect(global.fetch.mock.calls.length).toBeGreaterThanOrEqual(4));
 });
 
+test("approving with an incipit and outline sends both", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  const texted = screen.getByTestId("opportunity-p1");
+  await user.click(within(texted).getByRole("button", { name: "Incipit / outline…" }));
+  await user.type(within(texted).getByLabelText("Incipit"), "Dear team,");
+  await user.type(within(texted).getByLabelText("Outline"), "Stack first");
+  await user.click(within(texted).getByRole("button", { name: "Approve with guidance" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/approve/", {
+    method: "POST",
+    body: JSON.stringify({ incipit: "Dear team,", outline: "Stack first" }),
+  });
+});
+
+test("no letter needed approves without queuing: marks the job done", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  await user.click(within(screen.getByTestId("opportunity-p1")).getByRole("button", { name: "No letter needed" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/done/", { method: "POST", body: JSON.stringify({ no_letter: true }) });
+});
+
 test("a proposal that came with its posting text says approving queues it", async () => {
   mockList([
     { id: "p2", status: "proposed", title: "Texted Engineer", has_capture: true },

@@ -302,6 +302,7 @@ const LW_FIRESTORE = (() => {
           response_type: "id_token",
           scope: "openid email profile",
           nonce,
+          state: nonce,
           prompt: "select_account",
         }).toString();
       // Neither browser's schema has a redirect property — Firefox's identity.json declares
@@ -313,7 +314,9 @@ const LW_FIRESTORE = (() => {
         url: authUrl,
         interactive: !!interactive,
       });
-      const googleIdToken = new URLSearchParams(new URL(redirect).hash.replace(/^#/, "")).get("id_token");
+      const params = new URLSearchParams(new URL(redirect).hash.replace(/^#/, ""));
+      if (params.get("state") !== nonce) throw new Error("Google sign-in state mismatch.");
+      const googleIdToken = params.get("id_token");
       if (!googleIdToken) throw new Error("Google sign-in returned no id token.");
       const response = await fetch(`${IDENTITY_TOOLKIT}/accounts:signInWithIdp?key=${API_KEY}`, {
         method: "POST",

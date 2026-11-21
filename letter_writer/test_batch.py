@@ -93,6 +93,17 @@ def test_run_captured_drafts_with_every_vendor_and_saves_the_session(opportunity
     assert len(fakes.research_calls) == 1
 
 
+def test_incipit_and_outline_given_at_approval_reach_the_prompts(opportunity_store, fakes):
+    store = opportunity_store
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, text=JOB_TEXT)
+    store.approve(opp_id, user_id=USER, guidance=ops.guidance_fields(" Dear FAKE team, ", "1. FixtureStack\n2. Why FAKE City"))
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)
+    note = store.load_state(opp_id, USER)["metadata"]["common"]["additional_user_info"]
+    assert note == batch.guidance_note(store.get(opp_id))
+    assert "Dear FAKE team," in note and "2. Why FAKE City" in note
+    assert batch.guidance_note({"incipit": "  "}) == ""
+
+
 def _roles(vendor):
     return [c["role"] for c in FakeClient.calls if c["vendor"] == vendor]
 
@@ -358,13 +369,15 @@ def test_seed_command(opportunity_store, tmp_path, capsys, monkeypatch):
     assert opp["status"] == ops.CAPTURED and opp["vendors_requested"] == ["claude_code", "openai"]
 
 
-def test_requested_vendors_and_fit_summary():
+def test_requested_vendors_and_fit_summary(monkeypatch):
     assert batch.requested_vendors({"vendors_requested": ["openai", "bogus", "openai"]}, ["gemini"]) == ["openai"]
     assert batch.requested_vendors({}, ["Gemini", "claude_code"]) == ["gemini", "claude_code"]
-    # No list from the job or the command line: every vendor, Anthropic as Claude Code.
-    everything = batch.requested_vendors({}, None)
-    assert "claude_code" in everything and "anthropic" not in everything
-    assert set(everything) == {v.value for v in batch.ModelVendor} - {"anthropic"}
+    # No list from the job or the command line: three vendors, Claude Code first when installed.
+    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
+    assert batch.requested_vendors({}, None) == ["claude_code", "openai", "gemini"]
+    # No CLI on this host: the API vendors fill the three slots, Anthropic gets no special place.
+    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: None)
+    assert batch.requested_vendors({}, None) == ["openai", "gemini", "mistral"]
     # Anthropic is one vendor: in the batch it is Claude Code, never the API.
     assert batch.requested_vendors({"vendors_requested": ["anthropic", "openai", "claude_code"]}, None) == ["claude_code", "openai"]
     summary = batch.fit_summary(

@@ -307,6 +307,16 @@ def approve_target(data: Dict[str, Any]) -> Tuple[str, str]:
     return (CAPTURED, QUEUED_MESSAGE) if has_capture_text(data) else (APPROVED, APPROVED_MESSAGE)
 
 
+MAX_GUIDANCE_CHARS = 4000
+
+
+def guidance_fields(incipit: Optional[str] = "", outline: Optional[str] = "") -> Dict[str, str]:
+    """The non-empty ``incipit`` / ``outline`` the user gives when approving: the drafts start from
+    the incipit and follow the outline (``batch.guidance_note``)."""
+    given = {"incipit": (incipit or "").strip(), "outline": (outline or "").strip()}
+    return {k: v[:MAX_GUIDANCE_CHARS] for k, v in given.items() if v}
+
+
 class OpportunityStore:
     """All reads and writes of ``opportunities``. Status changes run in transactions."""
 
@@ -542,10 +552,12 @@ class OpportunityStore:
 
     # status changes
 
-    def approve(self, opp_id: str, *, user_id: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+    def approve(
+        self, opp_id: str, *, user_id: Optional[str] = None, guidance: Optional[Dict[str, str]] = None
+    ) -> Tuple[Dict[str, Any], str]:
         """Approve a proposed or skipped job: ``captured`` when it already has its posting text,
         else ``approved``. Decided in the transaction, so text that arrived since the list was read
-        still counts. Returns (job, message)."""
+        still counts. ``guidance`` (:func:`guidance_fields`) is stored with it. Returns (job, message)."""
         ref = self._ref(opp_id)
 
         @firestore.transactional
@@ -557,7 +569,7 @@ class OpportunityStore:
             self._check_owner(data, user_id, opp_id)
             target, message = approve_target(data)
             check_transition(data.get("status") or "", target, (PROPOSED, SKIPPED))
-            tx.update(ref, {"status": target, "skip_reason": None, "updated_at": _now()})
+            tx.update(ref, {"status": target, "skip_reason": None, "updated_at": _now(), **(guidance or {})})
             return message
 
         message = run(self.db.transaction())

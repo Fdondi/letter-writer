@@ -124,6 +124,12 @@ def _transition(store: ops.OpportunityStore, opp_id: str, user_id: str, to_state
         raise HTTPException(status_code=409, detail=str(e))
 
 
+class ApproveRequest(BaseModel):
+    # What the drafts start with and follow (batch.guidance_note); both optional.
+    incipit: Optional[str] = ""
+    outline: Optional[str] = ""
+
+
 class SkipRequest(BaseModel):
     reason: Optional[str] = ""
 
@@ -144,6 +150,8 @@ class CaptureRequest(BaseModel):
 
 class DoneRequest(BaseModel):
     document_id: Optional[str] = ""
+    # Approve without queuing: the job needs no cover letter, so it skips drafting.
+    no_letter: bool = False
 
 
 class RateRequest(BaseModel):
@@ -178,10 +186,10 @@ def get_opportunity(opp_id: str, session: Session = Depends(get_session), store:
 
 
 @router.post("/{opp_id}/approve/")
-def approve(opp_id: str, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
+def approve(opp_id: str, data: ApproveRequest = ApproveRequest(), session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
     """``captured`` (queued) when the job already has its posting text, else ``approved``."""
     try:
-        opp, message = store.approve(opp_id, user_id=_user_id(session))
+        opp, message = store.approve(opp_id, user_id=_user_id(session), guidance=ops.guidance_fields(data.incipit, data.outline))
     except (KeyError, ops.OwnershipError):
         raise HTTPException(status_code=404, detail="Opportunity not found")
     except ops.TransitionError as e:
@@ -347,11 +355,12 @@ def open_opportunity(
 @router.post("/{opp_id}/done/")
 def mark_done(opp_id: str, data: DoneRequest, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
     from_states = [s for s in ops.STATUSES if s not in (ops.DRAFTING, ops.DONE, ops.APPLIED)]
-    fields = {"document_id": (data.document_id or "").strip() or None}
+    fields = {"document_id": (data.document_id or "").strip() or None, "no_letter": data.no_letter, "skip_reason": None}
     opp = _transition(store, opp_id, _user_id(session), ops.DONE, from_states, fields)
     if session.get(SESSION_OPPORTUNITY_KEY) == opp_id:
         session.pop(SESSION_OPPORTUNITY_KEY, None)
-    return {"status": "ok", "opportunity": serialize(opp)}
+    message = "Approved without a letter: it is under Applied." if data.no_letter else None
+    return {"status": "ok", "opportunity": serialize(opp), "message": message}
 
 
 def finish_session_opportunity(session: Session, user_id: str, document_id: str) -> Dict[str, Any]:

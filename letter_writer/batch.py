@@ -24,7 +24,7 @@ Runs on the host (the ``claude`` CLI and its login live there), not in the backe
 Configuration: the backend's ``.env`` (vendor keys, Firestore project), plus ``LW_USER_ID`` (the
 Google ``sub`` the app signs in with; optional when Firestore holds exactly one profile). Vendors,
 rewrite rounds and final comments come with each job (the phone sends them); the flags above only
-fill in for a job that has none, and a job with no vendors uses all of them. Anthropic always runs as
+fill in for a job that has none, and a job with no vendors uses three (Claude Code when installed). Anthropic always runs as
 Claude Code here; the Anthropic API is for realtime calls (the phone, the web app). On the host the batch uses ``gcloud-credentials.json`` from the repository and
 Ollaya on ``127.0.0.1:11435`` unless told otherwise (see :func:`apply_host_defaults`).
 
@@ -94,8 +94,9 @@ class DraftSettings:
         return bool(str((state or {}).get(letter) or "").strip())
 
 
-# Every vendor, Anthropic as Claude Code: in the batch Anthropic runs on the subscription, never the API.
-ALL_VENDORS = tuple(v.value for v in ModelVendor if v is not ModelVendor.ANTHROPIC)
+# Default when a job names no vendors: three, Claude Code first when its CLI is installed. Anthropic
+# is never in the list (the batch runs it as Claude Code), so the API alone gets no priority.
+DEFAULT_API_VENDORS = ("openai", "gemini", "mistral")
 MAX_REWRITE_ROUNDS = 2
 LEGACY_SETTINGS = DraftSettings(rewrite_rounds=1, final_feedback=False)
 # Keys the batch adds to a vendor's stored state: which text its comments are about
@@ -167,11 +168,19 @@ def user_id_from_env(explicit: Optional[str] = None, profiles: Optional[Callable
     )
 
 
+def default_vendors() -> List[str]:
+    """Three vendors: ``claude_code`` when the CLI is on this host, then API vendors to fill up to three."""
+    from .clients.claude_code import claude_binary
+
+    first = [ModelVendor.CLAUDE_CODE.value] if claude_binary() else []
+    return first + list(DEFAULT_API_VENDORS[: 3 - len(first)])
+
+
 def requested_vendors(opp: Dict[str, Any], cli_vendors: Optional[Sequence[str]]) -> List[str]:
-    """The job's own choice (the phone sends it), else ``--vendors``, else :data:`ALL_VENDORS`: the
-    desktop has no favourites of its own. ``anthropic`` runs as ``claude_code`` here (one vendor:
-    the batch uses Claude Code, realtime calls use the API). Unknown names are dropped."""
-    raw: Iterable[str] = opp.get("vendors_requested") or cli_vendors or ALL_VENDORS
+    """The job's own choice (the phone sends it), else ``--vendors``, else :func:`default_vendors`.
+    ``anthropic`` runs as ``claude_code`` here (one vendor: the batch uses Claude Code, realtime
+    calls use the API). Unknown names are dropped."""
+    raw: Iterable[str] = opp.get("vendors_requested") or cli_vendors or default_vendors()
     valid = {v.value for v in ModelVendor}
     out: List[str] = []
     for v in raw:
@@ -206,6 +215,18 @@ def count_input_needed(vendors: Dict[str, Any]) -> int:
                 if isinstance(item, dict) and str(item.get("status", "")).upper() == "INPUT_NEEDED":
                     total += 1
     return total
+
+
+def guidance_note(opp: Dict[str, Any]) -> str:
+    """The job's ``incipit`` / ``outline`` (given when approving) as instructions for the plan and
+    draft prompts, which carry them as the session's ``additional_user_info``."""
+    incipit, outline = (str(opp.get(k) or "").strip() for k in ("incipit", "outline"))
+    parts = []
+    if incipit:
+        parts.append("Start the letter with this incipit, keeping its wording and changing it only where the letter needs:\n" + incipit)
+    if outline:
+        parts.append("Build the letter along this outline, in this order:\n" + outline)
+    return "\n\n".join(parts)
 
 
 def capture_fingerprint(text: str, html: str) -> str:
@@ -381,6 +402,10 @@ def process_opportunity(
         except Exception as exc:  # drafts are still useful without research
             logger.warning("company research failed for %s: %s", opp_id, exc)
             common["company_report_shared"] = ""
+
+    note = guidance_note(opp)
+    if note:
+        common.setdefault("metadata", {}).setdefault("common", {})["additional_user_info"] = note
 
     errors: Dict[str, str] = {}
     runnable = [v for v in vendors if v not in kept]

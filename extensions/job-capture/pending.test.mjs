@@ -250,7 +250,7 @@ function fakeSignedInBrowser({ firestoreDocs = {}, commits = [], approved = [], 
       getRedirectURL: () => "https://pdmjgkmedcgadkkljfkhapdoifcdflon.chromiumapp.org/",
       launchWebAuthFlow: (details, cb) => {
         // Chrome: the redirect URI rides in the url's redirect_uri parameter.
-        cb(`${new URL(details.url).searchParams.get("redirect_uri")}#id_token=fake-google-id-token`);
+        cb(`${new URL(details.url).searchParams.get("redirect_uri")}#state=${new URL(details.url).searchParams.get("state")}&id_token=fake-google-id-token`);
       },
     },
   };
@@ -473,7 +473,7 @@ test("background: sign-in calls launchWebAuthFlow with {url, interactive} only â
   const collect = (env, details) => {
     env.chrome.identity.launchWebAuthFlow = (d, cb) => {
       details.push(d);
-      cb(`${new URL(d.url).searchParams.get("redirect_uri")}#id_token=fake-google-id-token`);
+      cb(`${new URL(d.url).searchParams.get("redirect_uri")}#state=${new URL(d.url).searchParams.get("state")}&id_token=fake-google-id-token`);
     };
   };
 
@@ -513,7 +513,7 @@ test("auth: the Firebase exchange sends an http(s) requestUri â€” identitytoolki
     identity: {
       getRedirectURL: () => "https://abc123.extensions.allizom.org/",
       launchWebAuthFlow: (details, cb) =>
-        cb(`${new URL(details.url).searchParams.get("redirect_uri")}#id_token=fake-google-id-token`),
+        cb(`${new URL(details.url).searchParams.get("redirect_uri")}#state=${new URL(details.url).searchParams.get("state")}&id_token=fake-google-id-token`),
     },
     runtime: { getURL: (p) => `moz-extension://some-install-uuid/${p || ""}` },
     storage: { local: { get: async (d) => ({ ...d }), set: async () => {}, remove: async () => {} } },
@@ -553,7 +553,7 @@ test("auth: the stored user id is the Google sub, not the Firebase localId", asy
     identity: {
       getRedirectURL: () => "https://abc123.extensions.allizom.org/",
       launchWebAuthFlow: (details, cb) =>
-        cb(`${new URL(details.url).searchParams.get("redirect_uri")}#id_token=${googleIdToken}`),
+        cb(`${new URL(details.url).searchParams.get("redirect_uri")}#state=${new URL(details.url).searchParams.get("state")}&id_token=${googleIdToken}`),
     },
     runtime: { getURL: (p) => `moz-extension://some-install-uuid/${p || ""}` },
     storage: {

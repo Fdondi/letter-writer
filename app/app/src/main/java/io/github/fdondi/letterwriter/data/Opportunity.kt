@@ -61,6 +61,9 @@ data class Opportunity(val id: String, val data: JsonObject) {
     val location: String get() = text("location")
     val skipReason: String get() = text("skip_reason")
     val documentId: String? get() = text("document_id").ifEmpty { null }
+
+    /** Approved without a cover letter: `done` straight away, never drafted. */
+    val noLetter: Boolean get() = data["no_letter"].asBooleanOrNull() == true
     val createdAt: String get() = text("created_at")
     val updatedAt: String get() = text("updated_at")
 

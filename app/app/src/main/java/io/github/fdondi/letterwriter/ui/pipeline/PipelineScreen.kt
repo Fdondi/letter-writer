@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.fdondi.letterwriter.AppGraph
+import io.github.fdondi.letterwriter.BuildConfig
+import io.github.fdondi.letterwriter.data.Guidance
 import io.github.fdondi.letterwriter.data.JobPageFetcher
 import io.github.fdondi.letterwriter.data.Opportunity
 import io.github.fdondi.letterwriter.data.OpportunityStatus
@@ -96,7 +98,8 @@ fun rememberJobs(graph: AppGraph, sub: String, retry: Int): JobsLoad {
     return load
 }
 
-private val SKIP_REASONS = listOf("Not a fit", "Location", "Seniority", "Salary", "Company", "Already applied", "No longer available")
+// Same list as the web app: letter_writer_web/src/components/skipReasons.json, baked in by Gradle.
+private val SKIP_REASONS = BuildConfig.SKIP_REASONS.toList()
 
 /** Statuses a job can be skipped from: not while the desktop drafts it. */
 private val SKIPPABLE = setOf(
@@ -108,6 +111,9 @@ private val SKIPPABLE = setOf(
     OpportunityStatus.FAILED,
     OpportunityStatus.READY,
 )
+
+/** Statuses a job can be approved without a letter from: anything not drafted yet. */
+private val NO_LETTER_FROM = SKIPPABLE - OpportunityStatus.READY + OpportunityStatus.SKIPPED
 
 /**
  * One [stage] of the desktop pipeline's jobs (OPPORTUNITY_PIPELINE_PLAN.md): triage proposals
@@ -135,6 +141,7 @@ fun PipelineScreen(
     var adding by remember { mutableStateOf(false) }
     var skipping by remember { mutableStateOf<Opportunity?>(null) }
     var pasting by remember { mutableStateOf<Opportunity?>(null) }
+    var guiding by remember { mutableStateOf<Opportunity?>(null) }
     var reloading by remember { mutableStateOf<Opportunity?>(null) }
     // Posting text downloaded for proposals that came without it, shown before approving; a failure says why.
     // shortcut: kept for this screen visit only, so reopening the stage downloads again; store it on the job if that gets slow.
@@ -193,14 +200,15 @@ fun PipelineScreen(
                             busy = busyId == job.id,
                             isCurrentLetter = job.id in inProgress,
                             downloaded = posting,
-                            onApprove = {
+                            onApprove = { guidance ->
                                 // Attaching the downloaded text is the approval: the job is queued with it.
                                 val text = posting?.getOrNull()
                                 act(job.id) {
-                                    if (text != null) graph.opportunities.attachCapture(sub, job.id, text, via = "share_url").message
-                                    else graph.opportunities.approve(sub, job.id).message
+                                    if (text != null) graph.opportunities.attachCapture(sub, job.id, text, via = "share_url", guidance = guidance).message
+                                    else graph.opportunities.approve(sub, job.id, guidance).message
                                 }
                             },
+                            onGuide = { guiding = job },
                             onScore = { score ->
                                 act(job.id) {
                                     graph.opportunities.rate(sub, job.id, score.toDouble())
@@ -208,6 +216,12 @@ fun PipelineScreen(
                                 }
                             },
                             onSkip = { skipping = job },
+                            onNoLetter = {
+                                act(job.id) {
+                                    graph.opportunities.transition(sub, job.id, NO_LETTER_FROM, OpportunityStatus.DONE, mapOf("no_letter" to true, "skip_reason" to null))
+                                    "Approved without a letter: it is under Done."
+                                }
+                            },
                             onRestore = {
                                 act(job.id) {
                                     graph.opportunities.transition(sub, job.id, setOf(OpportunityStatus.SKIPPED), OpportunityStatus.PROPOSED, mapOf("skip_reason" to null))
@@ -258,6 +272,19 @@ fun PipelineScreen(
             },
         )
     }
+    guiding?.let { job ->
+        GuidanceDialog(
+            onDismiss = { guiding = null },
+            onApprove = { guidance ->
+                guiding = null
+                val text = downloaded[job.id]?.getOrNull()
+                act(job.id) {
+                    if (text != null) graph.opportunities.attachCapture(sub, job.id, text, via = "share_url", guidance = guidance).message
+                    else graph.opportunities.approve(sub, job.id, guidance).message
+                }
+            },
+        )
+    }
     skipping?.let { job ->
         SkipDialog(
             onDismiss = { skipping = null },
@@ -304,9 +331,11 @@ private fun JobCard(
     busy: Boolean,
     isCurrentLetter: Boolean,
     downloaded: Result<String>?,
-    onApprove: () -> Unit,
+    onApprove: (Guidance) -> Unit,
+    onGuide: () -> Unit,
     onScore: (Int) -> Unit,
     onSkip: () -> Unit,
+    onNoLetter: () -> Unit,
     onRestore: () -> Unit,
     onRetry: () -> Unit,
     onPaste: () -> Unit,
@@ -372,7 +401,10 @@ private fun JobCard(
             when (job.status) {
                 OpportunityStatus.PROPOSED, OpportunityStatus.APPROVED -> {
                     // Without text there is nothing to approve yet: the download, Firefox or a paste supplies it.
-                    if (posting.isNotBlank()) Button(enabled = enabled, onClick = onApprove) { Text("Approve") }
+                    if (posting.isNotBlank()) {
+                        Button(enabled = enabled, onClick = { onApprove(Guidance()) }) { Text("Approve") }
+                        OutlinedButton(enabled = enabled, onClick = onGuide) { Text("Incipit / outline") }
+                    }
                     if (viaFirefox) OutlinedButton(enabled = enabled, onClick = onPaste) { Text("Paste text") }
                     TextButton(enabled = enabled, onClick = onSkip) { Text("Skip") }
                 }
@@ -396,6 +428,7 @@ private fun JobCard(
                 OpportunityStatus.ARCHIVED -> TextButton(enabled = enabled, onClick = onSkip) { Text("Skip") }
                 OpportunityStatus.DRAFTING, OpportunityStatus.UNKNOWN -> Unit
             }
+            if (job.status in NO_LETTER_FROM) TextButton(enabled = enabled, onClick = onNoLetter) { Text("No letter needed") }
         }
     }
 }
@@ -456,7 +489,7 @@ private fun statusLine(job: Opportunity): String {
         OpportunityStatus.DRAFTING -> listOf("Running on the desktop", job.progressLine).filter { it.isNotEmpty() }.joinToString(" · ")
         OpportunityStatus.READY -> "Drafts ready"
         OpportunityStatus.FAILED -> "Drafting failed"
-        OpportunityStatus.DONE -> "Letter saved"
+        OpportunityStatus.DONE -> if (job.noLetter) "No letter needed" else "Letter saved"
         OpportunityStatus.APPLIED -> "Applied"
         OpportunityStatus.SKIPPED -> "Skipped"
         OpportunityStatus.ARCHIVED -> "Archived: not drafted within the archive window"
@@ -490,6 +523,25 @@ internal fun TextDialog(title: String, hint: String, confirm: String, onDismiss:
             OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text(hint) }, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
         },
         confirmButton = { TextButton(enabled = text.isNotBlank(), onClick = { onConfirm(text) }) { Text(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Approve with the opening and/or outline the desktop's drafts start from and follow. */
+@Composable
+private fun GuidanceDialog(onDismiss: () -> Unit, onApprove: (Guidance) -> Unit) {
+    var incipit by remember { mutableStateOf("") }
+    var outline by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Approve with guidance") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = incipit, onValueChange = { incipit = it }, label = { Text("Incipit: how the letter starts") }, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = outline, onValueChange = { outline = it }, label = { Text("Outline: what each part says") }, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApprove(Guidance(incipit, outline)) }) { Text("Approve") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

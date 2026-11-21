@@ -53,6 +53,9 @@ android {
         buildConfigField("String", "GCP_PROJECT", "\"gen-lang-client-0535858734\"")
         buildConfigField("String", "FIRESTORE_DATABASE", "\"letter\"")
         buildConfigField("String", "BIGQUERY_DATASET", "\"letter_writer\"")
+        // Skip reasons live with the web app (its Docker build sees only letter_writer_web/) so both show the same list.
+        val skipReasons = groovy.json.JsonSlurper().parse(repoRoot.resolve("letter_writer_web/src/components/skipReasons.json")) as List<*>
+        buildConfigField("String[]", "SKIP_REASONS", skipReasons.joinToString(", ", "{", "}") { groovy.json.JsonOutput.toJson(it) })
     }
 
     buildTypes {
