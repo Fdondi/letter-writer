@@ -566,6 +566,21 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
   const visible = items.filter((o) => (TABS.find((t) => t.key === activeTab)?.statuses || []).includes(o.status));
   const stageLabel = TABS.find((t) => t.key === activeTab)?.label || "Jobs";
 
+  // Every vendor error on the page in one banner with a counter — not one notification per error.
+  const vendorErrors = useMemo(() => {
+    let count = 0;
+    const jobs = new Set();
+    for (const o of items) {
+      const n = Object.keys(o.vendors_failed || {}).length;
+      if (n > 0) {
+        count += n;
+        jobs.add(o.id);
+      }
+    }
+    return { count, jobs: jobs.size };
+  }, [items]);
+  const [errorsDismissed, setErrorsDismissed] = useState(false);
+
   const onAction = async (action, opp, extra = {}) => {
     setBusyId(opp.id);
     setError(null);
@@ -625,6 +640,39 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
           {loading ? "Refreshing…" : "Refresh"}
         </button>
       </div>
+
+      {vendorErrors.count > 0 && !errorsDismissed && (
+        <div
+          role="alert"
+          data-testid="vendor-error-banner"
+          style={{
+            marginBottom: 10,
+            padding: "10px 12px",
+            background: "var(--error-bg, #fef2f2)",
+            border: "1px solid var(--error-border, #fecaca)",
+            borderRadius: 6,
+            color: "var(--error-text, #b91c1c)",
+            fontSize: 13,
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 12,
+            alignItems: "flex-start",
+          }}
+        >
+          <span>
+            {vendorErrors.count} vendor {vendorErrors.count === 1 ? "error" : "errors"} across {vendorErrors.jobs}{" "}
+            {vendorErrors.jobs === 1 ? "job" : "jobs"} — the desktop tried another vendor for each; details on the cards below.
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorsDismissed(true)}
+            aria-label="Dismiss vendor error summary"
+            style={{ flexShrink: 0, border: "none", background: "transparent", color: "inherit", cursor: "pointer", fontSize: 16, lineHeight: 1 }}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {!singleStage && (
         <div role="tablist" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>

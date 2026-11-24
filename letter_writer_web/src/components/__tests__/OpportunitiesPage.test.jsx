@@ -93,6 +93,24 @@ test("tabs count jobs by status and open on the first tab with work", async () =
   expect(screen.queryByText("Ready Engineer")).not.toBeInTheDocument();
 });
 
+test("vendor errors across jobs show as one banner with a counter at the top, not per error", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  // f1 has one failed vendor, r1 another: still a single banner with the total count.
+  const banners = await screen.findAllByTestId("vendor-error-banner");
+  expect(banners).toHaveLength(1);
+  expect(banners[0]).toHaveTextContent("2 vendor errors across 2 jobs");
+  await user.click(screen.getByRole("button", { name: "Dismiss vendor error summary" }));
+  expect(screen.queryByTestId("vendor-error-banner")).not.toBeInTheDocument();
+});
+
+test("no vendor errors, no banner", async () => {
+  mockList(JOBS.filter((j) => !j.vendors_failed));
+  render(<OpportunitiesPage />);
+  expect(await screen.findByText("Proposed Engineer")).toBeInTheDocument();
+  expect(screen.queryByTestId("vendor-error-banner")).not.toBeInTheDocument();
+});
+
 test("each tab renders its jobs and actions", async () => {
   const user = userEvent.setup();
   render(<OpportunitiesPage />);
@@ -242,7 +260,9 @@ test("a failed action shows the error and keeps the list", async () => {
   render(<OpportunitiesPage />);
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("button", { name: "Approve" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("This job is now 'drafting'");
+  // The vendor-error banner is also an alert; find the action error among them.
+  const alerts = await screen.findAllByRole("alert");
+  expect(alerts.some((a) => a.textContent.includes("This job is now 'drafting'"))).toBe(true);
   expect(screen.getByText("Proposed Engineer")).toBeInTheDocument();
 });
 

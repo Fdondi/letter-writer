@@ -16,7 +16,8 @@ Runs on the host (the ``claude`` CLI and its login live there), not in the backe
                                        the rating and the cap
     status                             one line for the routine to report
     retry <opportunity_id>             failed (or ready) -> captured; the next run drafts only the
-                                       vendors without a finished letter for the same posting
+                                       vendors without a finished letter for the same posting, plus
+                                       other vendors until MIN_READY_LETTERS letters are available
     seed --url <url> [--text-file f]   add a captured job by hand
 
     users                              the profiles in Firestore (find your LW_USER_ID)
@@ -97,6 +98,10 @@ class DraftSettings:
 # Default when a job names no vendors: three, Claude Code first when its CLI is installed. Anthropic
 # is never in the list (the batch runs it as Claude Code), so the API alone gets no priority.
 DEFAULT_API_VENDORS = ("openai", "gemini", "mistral")
+# A job lands in ``ready`` only with at least this many letters available: when a vendor errors,
+# another one is tried (:func:`fallback_vendors`) until enough letters exist or no untried vendor is
+# left, and the job then goes to ``failed`` instead.
+MIN_READY_LETTERS = 3
 MAX_REWRITE_ROUNDS = 2
 LEGACY_SETTINGS = DraftSettings(rewrite_rounds=1, final_feedback=False)
 # Keys the batch adds to a vendor's stored state: which text its comments are about
@@ -190,6 +195,24 @@ def requested_vendors(opp: Dict[str, Any], cli_vendors: Optional[Sequence[str]])
         if key in valid and key not in out:
             out.append(key)
     return out
+
+
+def fallback_vendors(tried: Iterable[str]) -> List[str]:
+    """Vendors not in ``tried``, in the order a missing letter tries them: Claude Code when its
+    CLI is installed, then the API defaults, then any other vendor. ``anthropic`` is never listed
+    (the batch runs it as ``claude_code``)."""
+    from .clients.claude_code import claude_binary
+
+    skip = set(tried) | {ModelVendor.ANTHROPIC.value}
+    head = [ModelVendor.CLAUDE_CODE.value] if claude_binary() else []
+    ordered = head + [v for v in DEFAULT_API_VENDORS if v not in head]
+    # Any remaining vendor — never anthropic, and claude_code only via the head above.
+    ordered += [
+        v.value
+        for v in ModelVendor
+        if v.value not in ordered and v.value not in skip and v.value != ModelVendor.CLAUDE_CODE.value
+    ]
+    return [v for v in ordered if v not in skip]
 
 
 def fit_summary(extraction: Dict[str, Any], limit: int = 8) -> Dict[str, List[str]]:
@@ -354,8 +377,11 @@ def process_opportunity(
     on_progress: Optional[Callable[[str, Sequence[str]], None]] = None,
 ) -> Dict[str, Any]:
     """Draft one claimed job. Returns the fields to write when the lease ends (including
-    ``status``); never raises for a single vendor's failure. ``on_progress(step, vendors_done)``
-    is told each step (``reading``, ``research``, ``drafting``) and each finished vendor."""
+    ``status``); never raises for a single vendor's failure. Vendors run in waves: when one errors
+    (or was never requested), :func:`fallback_vendors` supplies another until ``MIN_READY_LETTERS``
+    letters are available or no untried vendor is left. ``status`` is ``ready`` only with at least
+    ``MIN_READY_LETTERS`` letters, else ``failed``. ``on_progress(step, vendors_done)`` is told each
+    step (``reading``, ``research``, ``drafting``) and each finished vendor."""
     report = on_progress or (lambda step, done: None)
     from .clients.claude_code import subscription_spend_usd
     from .firestore_store import get_user_data
@@ -409,12 +435,11 @@ def process_opportunity(
 
     errors: Dict[str, str] = {}
     runnable = [v for v in vendors if v not in kept]
-    if spending_check is not None and any(v not in SUBSCRIPTION_VENDORS for v in runnable):
+    # The spending limit is checked once for the whole pool (the job's vendors plus the fallbacks
+    # below); a blocked API vendor never runs and its reason is recorded on the job.
+    blocked: Optional[str] = None
+    if spending_check is not None and any(v not in SUBSCRIPTION_VENDORS for v in [*runnable, *fallback_vendors(runnable)]):
         blocked = spending_check(user_id)
-        if blocked:
-            for v in [v for v in runnable if v not in SUBSCRIPTION_VENDORS]:
-                errors[v] = blocked
-            runnable = [v for v in runnable if v in SUBSCRIPTION_VENDORS]
 
     finished = [v for v in vendors if v in kept]
     report("drafting", list(finished))
@@ -439,16 +464,43 @@ def process_opportunity(
             done_now = list(finished)
         report("drafting", done_now)
 
-    states, failed = headless.run_vendors_parallel(
-        common,
-        runnable,
-        lambda vendor, s: draft_vendor(vendor, s, user_id=user_id, settings=settings),
-        session_key,
-        on_finished=vendor_finished,
-    )
-    errors.update(failed)
+    def run_wave(wave: Sequence[str], *, record_blocked: bool) -> None:
+        """Draft one wave of vendors in parallel; a blocked API vendor never runs — in the first
+        wave its reason is recorded on the job, in a fallback wave it is just skipped (one block
+        reason per job is enough, see below)."""
+        do = []
+        for v in wave:
+            if blocked and v not in SUBSCRIPTION_VENDORS:
+                if record_blocked:
+                    errors[v] = blocked
+            else:
+                do.append(v)
+        if not do:
+            return
+        _, failed = headless.run_vendors_parallel(
+            common,
+            do,
+            lambda vendor, s: draft_vendor(vendor, s, user_id=user_id, settings=settings),
+            session_key,
+            on_finished=vendor_finished,
+        )
+        errors.update(failed)
+
+    run_wave(runnable, record_blocked=True)
+    # A vendor that errored is replaced by another: keep drafting until MIN_READY_LETTERS letters
+    # are available or no untried vendor is left — the job then fails below instead of landing in
+    # ready with fewer letters than that.
+    tried = set(runnable)
+    while len(saved) < MIN_READY_LETTERS:
+        wave = fallback_vendors(tried)[: MIN_READY_LETTERS - len(saved)]
+        if not wave:
+            break
+        tried.update(wave)
+        run_wave(wave, record_blocked=False)
+    if blocked and len(saved) < MIN_READY_LETTERS and blocked not in errors.values():
+        errors["batch"] = blocked
     # A vendor drafted again with new settings keeps its previous letter when the new attempt fails.
-    states = {**fallback, **kept, **states}
+    states = saved
     session = dict(common)
     session.pop("company_report_shared", None)
     session["capture_fingerprint"] = fingerprint
@@ -471,7 +523,9 @@ def process_opportunity(
     # A kept Claude Code draft keeps the subscription estimate of the run that wrote it.
     prior_subscription = float(opp.get("cost_subscription_estimate_usd") or 0.0) if any(v in SUBSCRIPTION_VENDORS for v in kept) else 0.0
     fields: Dict[str, Any] = {
-        "status": ops.READY if done else ops.FAILED,
+        # Ready needs at least MIN_READY_LETTERS letters available; fewer (every vendor errored
+        # before that many letters existed) means the job goes to the failed bucket.
+        "status": ops.READY if len(done) >= MIN_READY_LETTERS else ops.FAILED,
         "vendors_requested": list(vendors),
         **settings.as_dict(),
         "vendors_done": done,

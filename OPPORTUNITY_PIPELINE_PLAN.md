@@ -138,9 +138,9 @@ retry <opportunity_id>
 `run-captured`, per claimed opportunity:
 1. `drafting`; build headless state from `capture` (reuse `extract_from_captured_page` + `run_extract_pipeline` exactly like `job_capture.process_job_capture`; refactor its body into a function both call).
 2. Store `fit_summary` from the extracted competences.
-3. For each vendor (parallel, own state copy): `_run_background_phase` → `advance_to_plan` (auto-approved) → `advance_to_draft` (includes feedback checks + review) → `advance_to_refinement`.
+3. For each vendor (parallel, own state copy): `_run_background_phase` → `advance_to_plan` (auto-approved) → `advance_to_draft` (includes feedback checks + review) → `advance_to_refinement`. A vendor that errors is replaced by another untried vendor (`batch.fallback_vendors`) in waves until 3 letters exist or no vendor is left.
 4. Merge vendor states; `save_state`; count feedback items in "input needed" state → `input_needed_count`.
-5. `ready` if ≥1 vendor succeeded, else `failed` with errors; release lease.
+5. `ready` only if ≥3 letters are available (`MIN_READY_LETTERS`), else `failed` with errors; release lease. The jobs page shows the vendor errors as one banner with a counter, not one notification per error.
 
 Before API vendors: call the same spending-limit check `check_spending_limits` uses (factor the non-FastAPI core out). Respect `--max-jobs` to bound subscription usage per run.
 

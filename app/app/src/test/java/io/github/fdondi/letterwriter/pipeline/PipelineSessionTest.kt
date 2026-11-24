@@ -25,7 +25,7 @@ class PipelineSessionTest {
     fun theDesktopsDraftsOpenAsFinalLettersInVendorOrder() {
         assertEquals(OpportunityStatus.READY, opportunity.status)
         val session = PipelineSession.toWorkSession(opportunity, state)
-        assertEquals(listOf("openai", "claude_code"), session.vendors)
+        assertEquals(listOf("openai", "claude_code", "mistral"), session.vendors)
         assertEquals("fixture-opportunity", session.opportunityId)
         for (vendor in session.vendors) {
             val work = session.vendorWork(vendor)

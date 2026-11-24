@@ -5,12 +5,13 @@
   "url": "https://www.jobs.ch/de/stellenangebote/detail/11111111-2222-4333-8444-555555555555",
   "vendors_done": [
    "openai",
-   "claude_code"
+   "claude_code",
+   "mistral"
   ],
   "vendors_failed": {
    "gemini": "fake failure for the fixture"
   },
-  "input_needed_count": 2,
+  "input_needed_count": 3,
   "fit_summary": {
    "matched": [
     "FixtureStack"
@@ -61,7 +62,7 @@
     "draft_letter": "[claude_code] [FAKE FIXTURE] This draft was not written by a model.\n\nDear FAKE Fixture Works,\n\nI am applying for the FAKE Fixture Engineer role. I led the FAKE fixture migration.\n\nKind regards,\nFAKE Applicant",
     "known_weaknesses": [
      {
-      "id": "74df90d8-ba55-407e-9c7d-c63a577cbf60",
+      "id": "f84679e0-96bb-4194-b054-50de9170adb3",
       "requirement": "[FAKE FIXTURE] A requirement that is not from a posting.",
       "gap": "[FAKE FIXTURE] A gap that is not from a CV."
      }
@@ -70,7 +71,7 @@
     "feedback": {
      "instruction": [
       {
-       "id": "efe98d8f-c979-46e2-ae27-456425346a8d",
+       "id": "db6e8826-e373-4a30-89d7-c55a75f1836f",
        "observation": "[FAKE FIXTURE] The style check is fixture text, not a model comment.",
        "type": "PLEASE_FIX",
        "status": "NOT_NEEDED",
@@ -92,7 +93,7 @@
      ],
      "accuracy": [
       {
-       "id": "44ca4c54-11d7-44b4-8cc4-cfa478a837f5",
+       "id": "f8a23a6c-96c2-4e35-bd2f-62c1df64feae",
        "observation": "[FAKE FIXTURE] The accuracy check wants a made-up detail filled in.",
        "type": "PLEASE_FIX",
        "status": "INPUT_NEEDED",
@@ -114,7 +115,7 @@
      ],
      "precision": [
       {
-       "id": "1930bae4-d5e5-4f96-83b1-6985eb9d9112",
+       "id": "0a5447f9-5a0f-4a07-8c5b-2fcafbe350b4",
        "observation": "[FAKE FIXTURE] This praise is fixture text, not a model comment.",
        "type": "ALREADY_GOOD",
        "status": "NOT_NEEDED",
@@ -151,7 +152,7 @@
     "draft_letter": "[openai] [FAKE FIXTURE] This draft was not written by a model.\n\nDear FAKE Fixture Works,\n\nI am applying for the FAKE Fixture Engineer role. I led the FAKE fixture migration.\n\nKind regards,\nFAKE Applicant",
     "known_weaknesses": [
      {
-      "id": "0fe0c6a0-354b-4b96-aab1-1eebfe75b904",
+      "id": "940606d5-9d46-4b55-8779-2049223c1894",
       "requirement": "[FAKE FIXTURE] A requirement that is not from a posting.",
       "gap": "[FAKE FIXTURE] A gap that is not from a CV."
      }
@@ -160,7 +161,7 @@
     "feedback": {
      "instruction": [
       {
-       "id": "a1f92ac5-77d3-44a6-9328-19d60fd04f92",
+       "id": "2ceb10c1-7f3c-4614-9133-e223d05251c6",
        "observation": "[FAKE FIXTURE] The style check is fixture text, not a model comment.",
        "type": "PLEASE_FIX",
        "status": "NOT_NEEDED",
@@ -182,7 +183,7 @@
      ],
      "accuracy": [
       {
-       "id": "4b10497d-dec7-4d22-ad53-d4830819501a",
+       "id": "fe8731a3-7757-494e-b2a7-875bf6bf84dc",
        "observation": "[FAKE FIXTURE] The accuracy check wants a made-up detail filled in.",
        "type": "PLEASE_FIX",
        "status": "INPUT_NEEDED",
@@ -204,7 +205,7 @@
      ],
      "precision": [
       {
-       "id": "c4b5e1d7-b592-4487-90d7-8cb8432afc7f",
+       "id": "c8eea6b2-f918-4ce6-a2e1-49e1fd9bcd41",
        "observation": "[FAKE FIXTURE] This praise is fixture text, not a model comment.",
        "type": "ALREADY_GOOD",
        "status": "NOT_NEEDED",
@@ -220,6 +221,96 @@
        "matched_text": "I led the FAKE fixture migration.",
        "span_start": 142,
        "span_end": 175
+      }
+     ],
+     "company_fit": [],
+     "goal_fit": [],
+     "user_fit": [],
+     "human": []
+    },
+    "cost": 0.0,
+    "comments_on": "final_letter",
+    "batch_settings": {
+     "rewrite_rounds": 1,
+     "final_feedback": true
+    }
+   },
+   "mistral": {
+    "top_docs": [],
+    "company_report": "FAKE research report on FAKE Fixture Works.",
+    "letter_plan": "[mistral] [FAKE FIXTURE] This plan was not written by a model.\n1. Name FAKE Fixture Works.\n2. Keep the sentence \"I led the FAKE fixture migration.\"",
+    "draft_letter": "[mistral] [FAKE FIXTURE] This draft was not written by a model.\n\nDear FAKE Fixture Works,\n\nI am applying for the FAKE Fixture Engineer role. I led the FAKE fixture migration.\n\nKind regards,\nFAKE Applicant",
+    "known_weaknesses": [
+     {
+      "id": "570b3726-e04f-458b-95be-ccfd77d8851c",
+      "requirement": "[FAKE FIXTURE] A requirement that is not from a posting.",
+      "gap": "[FAKE FIXTURE] A gap that is not from a CV."
+     }
+    ],
+    "final_letter": "[mistral] [FAKE FIXTURE] This rewrite was not written by a model.\n\nDear FAKE Fixture Works,\n\nI am applying for the FAKE Fixture Engineer role. I led the FAKE fixture migration. The rewrite fixture adds this sentence so the Final tab is not a copy of the draft.\n\nKind regards,\nFAKE Applicant\n",
+    "feedback": {
+     "instruction": [
+      {
+       "id": "c9a43490-8417-4154-91f6-9d6b541407bc",
+       "observation": "[FAKE FIXTURE] The style check is fixture text, not a model comment.",
+       "type": "PLEASE_FIX",
+       "status": "NOT_NEEDED",
+       "context_field": {
+        "items": []
+       },
+       "user_context": "",
+       "user_instructions": "",
+       "input_declined": false,
+       "persist_user_context_to_cv": true,
+       "persist_user_context_for_agents": true,
+       "quote": "I led the FAKE fixture migration.",
+       "matched_text": "I led the FAKE fixture migration.",
+       "span_start": 143,
+       "span_end": 176,
+       "laya_verdict": "unscored",
+       "laya_error": "Ollaya is not reachable at http://127.0.0.1:9. Start the ollaya container (ConnectError: [Errno 111] Connection refused)."
+      }
+     ],
+     "accuracy": [
+      {
+       "id": "70031e62-4ab0-4c98-96f7-c3d1d68039a6",
+       "observation": "[FAKE FIXTURE] The accuracy check wants a made-up detail filled in.",
+       "type": "PLEASE_FIX",
+       "status": "INPUT_NEEDED",
+       "context_field": {
+        "items": []
+       },
+       "user_context": "",
+       "user_instructions": "[FAKE FIXTURE] Say what the migration was, or skip the question.",
+       "input_declined": false,
+       "persist_user_context_to_cv": true,
+       "persist_user_context_for_agents": true,
+       "quote": "I led the FAKE fixture migration.",
+       "matched_text": "I led the FAKE fixture migration.",
+       "span_start": 143,
+       "span_end": 176,
+       "laya_verdict": "unscored",
+       "laya_error": "Ollaya is not reachable at http://127.0.0.1:9. Start the ollaya container (ConnectError: [Errno 111] Connection refused)."
+      }
+     ],
+     "precision": [
+      {
+       "id": "8303ca92-93f6-408e-9886-2c81538e5374",
+       "observation": "[FAKE FIXTURE] This praise is fixture text, not a model comment.",
+       "type": "ALREADY_GOOD",
+       "status": "NOT_NEEDED",
+       "context_field": {
+        "items": []
+       },
+       "user_context": "",
+       "user_instructions": "",
+       "input_declined": false,
+       "persist_user_context_to_cv": true,
+       "persist_user_context_for_agents": true,
+       "quote": "I led the FAKE fixture migration.",
+       "matched_text": "I led the FAKE fixture migration.",
+       "span_start": 143,
+       "span_end": 176
       }
      ],
      "company_fit": [],
