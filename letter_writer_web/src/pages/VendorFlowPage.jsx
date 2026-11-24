@@ -13,7 +13,7 @@ import { mergeAgentContextFromFeedback, mergeExtraInfoFromFeedback } from "../co
 import { persistLetterDocument, buildVendorAiLetters } from "../utils/persistLetterDocument";
 import { extractVendorDataFromRegistry } from "../utils/localState";
 import { extractVendorShelfEntries } from "../utils/sessionRehydrate";
-import { FLOW_LEAVE_PROMPT, useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
+import { useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
 import { BATCH, LIVE_HOME, intakePathFor, modeOfSlot, opportunityOfSlot } from "../utils/workMode";
 
 const REFERENCE_SIDEBAR_VIEWPORT_STYLE = {
@@ -317,7 +317,6 @@ export default function VendorFlowPage() {
   }, [session.includePlanStep, phaseSessions, session.phaseSessionId, session.selectedCompanyReport, getStateForRestore, setPhaseCardFetchError, populatePhaseShelf, extractErrorMessage, session]);
 
   const goBackToJobIntake = useCallback(() => {
-    if (!window.confirm(FLOW_LEAVE_PROMPT)) return;
     allowHistoryLeave();
     leaveToIntake();
   }, [allowHistoryLeave, leaveToIntake]);

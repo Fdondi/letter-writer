@@ -10,7 +10,7 @@ import LetterAssemblyPane from "../components/letter-tabs/LetterAssemblyPane";
 import DraftColumn from "../components/paragraph-flow/DraftColumn";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
 import { persistLetterDocument } from "../utils/persistLetterDocument";
-import { FLOW_LEAVE_PROMPT, useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
+import { useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
 import { LIVE_HOME, intakePathFor } from "../utils/workMode";
 import {
   PARAGRAPH_FEEDBACK_TOPICS,
@@ -518,7 +518,6 @@ export default function ParagraphFlowPage() {
   const allowHistoryLeave = useFlowHistoryGuard({ enabled: true, onLeave: leaveToIntake });
 
   const goBackToJobIntake = useCallback(() => {
-    if (!window.confirm(FLOW_LEAVE_PROMPT)) return;
     allowHistoryLeave();
     leaveToIntake();
   }, [allowHistoryLeave, leaveToIntake]);

@@ -12,7 +12,7 @@ import { persistLetterDocument, buildAgenticAiLetters } from "../utils/persistLe
 import { showNotification } from "../utils/apiNotifications";
 import { AGENTIC_TOPICS } from "../constants/feedbackTopics.js";
 import { normalizeAgenticThreads, stripAgenticThreadFields } from "../utils/agenticThreads";
-import { FLOW_LEAVE_PROMPT, useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
+import { useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
 import { LIVE_HOME, intakePathFor } from "../utils/workMode";
 
 const REFERENCE_SIDEBAR_VIEWPORT_STYLE = {
@@ -279,7 +279,6 @@ export default function AgenticFlowPage() {
   }, [agenticState, session, agenticFinalParagraphs]);
 
   const goBackToJobIntake = () => {
-    if (!window.confirm(FLOW_LEAVE_PROMPT)) return;
     allowHistoryLeave();
     leaveToIntake();
   };
