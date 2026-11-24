@@ -23,6 +23,7 @@ if not LIVE_API_TESTS:
         "MISTRAL_API_KEY",
         "XAI_API_KEY",
         "DEEPSEEK_API_KEY",
+        "TYPESAFE_KEY",
     ):
         os.environ[_key] = ""
 os.environ.setdefault("FIRESTORE_EMULATOR_HOST", BLOCKED_FIRESTORE_HOST)

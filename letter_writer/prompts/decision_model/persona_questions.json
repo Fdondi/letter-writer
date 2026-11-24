@@ -1,0 +1,80 @@
+{
+  "reply": {
+    "convinced": {
+      "type": "score",
+      "instructions": "How convinced does this hiring reader sound that the candidate deserves an interview? Judge the reader's stance and decision, not the tone of individual words.",
+      "criteria": [
+        "clearly rejects the candidate",
+        "leans against inviting them",
+        "undecided",
+        "would invite them, with real reservations",
+        "clearly convinced and keen to meet them"
+      ]
+    },
+    "technical": {
+      "type": "score",
+      "instructions": "How highly does the reader rate the candidate's technical skills for this role?",
+      "criteria": [
+        "clearly too weak for the role",
+        "significant gaps",
+        "mixed, or the reader does not say",
+        "solid for the role",
+        "excellent for the role"
+      ]
+    },
+    "teamwork": {
+      "type": "score",
+      "instructions": "How does the reader rate the candidate as a teammate and collaborator?",
+      "criteria": [
+        "expects them to work badly with the team",
+        "has doubts about them in the team",
+        "mixed, or the reader does not say",
+        "expects them to work well with the team",
+        "sees them as a clear asset to the team"
+      ]
+    },
+    "genuine": {
+      "type": "score",
+      "instructions": "Does the reader find the cover letter genuine and specific to this job, or generic and stereotyped?",
+      "criteria": [
+        "clearly generic or stereotyped",
+        "mostly generic",
+        "mixed, or the reader does not say",
+        "mostly genuine and specific",
+        "clearly genuine and specific to this job"
+      ]
+    },
+    "culture": {
+      "type": "score",
+      "instructions": "Does the reader seem convinced the candidate matches the company's culture?",
+      "criteria": [
+        "sees a clear mismatch",
+        "has doubts about the fit",
+        "mixed, or the reader does not say",
+        "expects a good fit",
+        "convinced of a strong fit"
+      ]
+    },
+    "invite": {
+      "type": "noul",
+      "instructions": "Would this reader invite the candidate to an interview?"
+    }
+  },
+  "side_by_side": {
+    "convinced": {
+      "type": "score",
+      "instructions": "How convinced is the reader by candidate {label}, compared with the other candidates? Judge the reader's conclusions, not the tone of individual words.",
+      "criteria": [
+        "rejects candidate {label}",
+        "doubts candidate {label}",
+        "undecided about candidate {label}",
+        "would invite candidate {label}",
+        "candidate {label} is the reader's first choice"
+      ]
+    },
+    "invite": {
+      "type": "noul",
+      "instructions": "Would the reader invite candidate {label} to an interview?"
+    }
+  }
+}
