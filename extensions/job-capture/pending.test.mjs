@@ -584,14 +584,26 @@ test("auth: the stored user id is the Google sub, not the Firebase localId", asy
   assert.equal(stored.userId, "107281079540942343648");
 });
 
-test("background: a sign-in failure says what to do instead of reaching for localhost", async () => {
-  const env = fakeSignedInBrowser();
+test("background: a sign-in failure falls back to the local server, which queues the job", async () => {
+  const env = fakeSignedInBrowser({ ingestReply: { status: "ok", opportunity_id: "opp-1", opportunity_status: "captured" } });
   env.chrome.identity.launchWebAuthFlow = (details, cb) => cb(undefined);
   loadBackground(env);
   env.listeners.action({ id: 3, url: JOB, title: "Job" });
   await tick();
-  assert.equal(env.ingested.length, 0);
   assert.equal(env.commits.length, 0);
-  assert.ok(env.badges.some((b) => b.tabId === 3 && b.text === "!"));
-  assert.ok(env.titles.some((t) => t.tabId === 3 && /Sign in with Google/.test(t.title || "")));
+  assert.equal(env.ingested.length, 1);
+  assert.equal(env.ingested[0].queue, true, "the server queues it (or attaches it to the approved job)");
+  assert.ok(env.badges.some((b) => b.tabId === 3 && b.text === "✓"));
+  assert.equal(env.created.length, 0, "a queued job opens no intake tab");
+});
+
+test("background: when sign-in and the local server both fail, the badge says what to do", async () => {
+  const env = fakeSignedInBrowser({ ingestReply: {} });
+  env.chrome.identity.launchWebAuthFlow = (details, cb) => cb(undefined);
+  loadBackground(env);
+  env.listeners.action({ id: 3, url: JOB, title: "Job" });
+  await tick();
+  assert.equal(env.commits.length, 0);
+  assert.ok(env.badges.some((b) => b.text === "!"));
+  assert.ok(env.titles.some((t) => /Sign in with Google.*local server/.test(t.title || "")));
 });

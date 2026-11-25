@@ -159,14 +159,50 @@ test("approve, skip with a reason, and paste text call the API and reload", asyn
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/approve/", { method: "POST", body: "{}" });
 
   await user.click(within(screen.getByTestId("opportunity-p1")).getByRole("button", { name: "Skip" }));
-  await user.click(screen.getByRole("button", { name: "Location" }));
-  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/skip/", { method: "POST", body: JSON.stringify({ reason: "Location" }) });
+  await user.click(screen.getByRole("button", { name: "Salary" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/skip/", { method: "POST", body: JSON.stringify({ reason: "Salary" }) });
 
   await user.click(within(screen.getByTestId("opportunity-a1")).getByRole("button", { name: "Paste text" }));
   await user.type(screen.getByLabelText("Posting text"), "Full posting");
   await user.click(screen.getByRole("button", { name: "Send to the desktop" }));
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/a1/capture/", { method: "POST", body: JSON.stringify({ text: "Full posting" }) });
   await waitFor(() => expect(global.fetch.mock.calls.length).toBeGreaterThanOrEqual(4));
+});
+
+test("detail reasons (\"Not my field\", \"Location\") ask for the detail and store it with the reason", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  let card = screen.getByTestId("opportunity-p1");
+  await user.click(within(card).getByRole("button", { name: "Skip" }));
+  await user.click(within(card).getByRole("button", { name: "Not my field" }));
+  await user.type(within(card).getByLabelText("Which field does it lean towards?"), "data science");
+  await user.click(within(card).getByRole("button", { name: "Confirm skip" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/skip/", {
+    method: "POST",
+    body: JSON.stringify({ reason: "Not my field — data science" }),
+  });
+
+  // Left empty, the reason stays the bare "Not my field".
+  card = screen.getByTestId("opportunity-p1");
+  await user.click(within(card).getByRole("button", { name: "Skip" }));
+  await user.click(within(card).getByRole("button", { name: "Not my field" }));
+  await user.click(within(card).getByRole("button", { name: "Confirm skip" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/skip/", {
+    method: "POST",
+    body: JSON.stringify({ reason: "Not my field" }),
+  });
+
+  // "Location" asks which location we've seen too much of.
+  card = screen.getByTestId("opportunity-p1");
+  await user.click(within(card).getByRole("button", { name: "Skip" }));
+  await user.click(within(card).getByRole("button", { name: "Location" }));
+  await user.type(within(card).getByLabelText("Which location have we seen too much of?"), "Zug");
+  await user.click(within(card).getByRole("button", { name: "Confirm skip" }));
+  expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/p1/skip/", {
+    method: "POST",
+    body: JSON.stringify({ reason: "Location — Zug" }),
+  });
 });
 
 test("approving with an incipit and outline sends both", async () => {
@@ -293,6 +329,58 @@ test("the tab's last list shows while a slow refresh runs, with a finished lette
 
   respond({ ok: true, json: () => Promise.resolve({ opportunities: JOBS }) });
   expect(await screen.findByRole("tab", { name: "Ready (1)" })).toBeInTheDocument();
+});
+
+test("stage tabs are color-coded by category, and an empty action tab is dashed and faded", async () => {
+  const { unmount } = render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  const cat = (name) => screen.getByRole("tab", { name }).dataset.category;
+  expect(cat("Proposed (2)")).toBe("action");
+  expect(cat("Ready (1)")).toBe("action");
+  expect(cat("Rated (2)")).toBe("auto");
+  expect(cat("Drafting (2)")).toBe("auto");
+  expect(cat("Applied (1)")).toBe("parked");
+  expect(cat("Skipped (1)")).toBe("parked");
+  expect(cat("Archived (1)")).toBe("parked");
+  // Action tabs with items and auto tabs get a solid border in their category color.
+  expect(screen.getByRole("tab", { name: "Proposed (2)" }).style.borderStyle).toBe("solid");
+  expect(screen.getByRole("tab", { name: "Rated (2)" }).style.borderStyle).toBe("solid");
+  expect(screen.getByRole("tab", { name: "Proposed (2)" })).toHaveAttribute("title");
+  unmount();
+
+  // Only a rated job: the action tabs are empty and must read as "nothing to act on".
+  mockList([{ id: "rt9", status: "rated", title: "Solo Engineer", fit_score: 4 }]);
+  render(<OpportunitiesPage />);
+  await screen.findByText("Solo Engineer");
+  const emptyAction = screen.getByRole("tab", { name: "Proposed (0)" });
+  expect(emptyAction.dataset.category).toBe("action");
+  expect(emptyAction.style.borderStyle).toBe("dashed");
+  expect(emptyAction.style.opacity).toBe("0.55");
+  expect(screen.getByRole("tab", { name: "Ready (0)" }).style.borderStyle).toBe("dashed");
+  const auto = screen.getByRole("tab", { name: "Rated (1)" });
+  expect(auto.dataset.category).toBe("auto");
+  expect(auto.style.borderStyle).toBe("solid");
+});
+
+test("the proposed tab lists rated >3 first (green), unrated in the middle, rated <3 last (orange)", async () => {
+  mockList([
+    { id: "u1", status: "proposed", title: "Unrated Engineer" },
+    { id: "g1", status: "proposed", title: "Good Engineer", has_capture: true, fit_score: 4.5, fit_summary: { matched: ["C++"], gaps: [] } },
+    { id: "b1", status: "proposed", title: "Bad Engineer", has_capture: true, fit_score: 2.0 },
+    { id: "m1", status: "approved", title: "Mid Engineer", fit_score: 3.0 },
+  ]);
+  render(<OpportunitiesPage />);
+  await screen.findByText("Unrated Engineer");
+  const order = screen.getAllByTestId(/^opportunity-/).map((el) => el.dataset.testid);
+  expect(order).toEqual(["opportunity-g1", "opportunity-u1", "opportunity-m1", "opportunity-b1"]);
+  expect(screen.getByTestId("opportunity-g1").dataset.ratingTone).toBe("good");
+  expect(screen.getByTestId("opportunity-b1").dataset.ratingTone).toBe("warn");
+  expect(screen.getByTestId("opportunity-u1").dataset.ratingTone).toBe("");
+  // Exactly 3 is neutral: in the middle, no highlight.
+  expect(screen.getByTestId("opportunity-m1").dataset.ratingTone).toBe("");
+  expect(within(screen.getByTestId("opportunity-g1")).getByTestId("fit-line-g1")).toHaveTextContent("4.5");
+  expect(within(screen.getByTestId("opportunity-b1")).getByTestId("fit-line-b1")).toHaveTextContent("2.0");
+  expect(screen.queryByTestId("fit-line-u1")).not.toBeInTheDocument();
 });
 
 test("tabForStatus", () => {

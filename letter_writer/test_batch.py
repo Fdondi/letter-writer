@@ -584,6 +584,53 @@ def test_rate_captured_moves_jobs_to_rated_with_the_fit_score(opportunity_store,
     assert state["metadata"]["common"]["competences"]["FixtureStack"]["level"] == "Professional"
 
 
+def test_rate_proposed_text_rates_text_bearing_proposals_without_changing_status(opportunity_store, fakes):
+    store = opportunity_store
+    text_id, _ = store.upsert_proposed(USER, url="https://example.com/jobs/text", text=JOB_TEXT, via="alert")
+    bare_id, _ = store.upsert_proposed(USER, url="https://example.com/jobs/bare", via="alert")
+    report = batch.rate_proposed_text(store, USER, spending_check=None)
+    assert [r["id"] for r in report] == [text_id]
+    assert report[0]["status"] == ops.PROPOSED and report[0]["fit_score"] == pytest.approx(3.5, abs=0.1)
+
+    opp = store.get(text_id)
+    assert opp["status"] == ops.PROPOSED
+    assert opp["fit_score"] == pytest.approx(3.5, abs=0.1)
+    assert opp["fit_summary"]["matched"] == ["FixtureStack"]
+    assert ops.as_utc(opp["fit_rated_at"]) is not None
+    assert store.load_state(text_id)["capture_fingerprint"]
+    # A bare proposal (no text) stays unrated, and a second pass has nothing to do.
+    assert store.get(bare_id).get("fit_score") is None
+    assert batch.rate_proposed_text(store, USER, spending_check=None) == []
+
+
+def test_proposed_rating_is_reused_when_the_job_is_queued(opportunity_store, fakes, monkeypatch):
+    store = opportunity_store
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, text=JOB_TEXT, via="alert")
+    batch.rate_proposed_text(store, USER, spending_check=None)
+    store.approve(opp_id, user_id=USER)
+    assert store.get(opp_id)["status"] == ops.CAPTURED
+
+    import letter_writer_server.api.extract_pipeline as extract_pipeline
+
+    def boom(*args, **kwargs):
+        raise AssertionError("extraction ran again for an already-rated job")
+
+    monkeypatch.setattr(extract_pipeline, "run_capture_extract", boom)
+    report = batch.rate_captured(store, USER, spending_check=None)
+    assert report[0]["status"] == ops.RATED and report[0]["fit_score"] == pytest.approx(3.5, abs=0.1)
+    assert store.get(opp_id)["status"] == ops.RATED
+
+
+def test_run_cycle_rates_proposed_with_text_but_does_not_draft_it(opportunity_store, fakes):
+    store = opportunity_store
+    opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, text=JOB_TEXT, via="alert")
+    report = batch.run_cycle(store, USER, daily_cap=5, cli_vendors=["openai"], spending_check=None)
+    assert [r["id"] for r in report["proposed_rated"]] == [opp_id]
+    opp = store.get(opp_id)
+    assert opp["status"] == ops.PROPOSED and opp["fit_score"] == pytest.approx(3.5, abs=0.1)
+    assert report["picked"] == [] and report["drafted"] == []
+
+
 def test_run_cycle_drafts_only_the_best_under_the_rolling_cap(opportunity_store, fakes):
     store = opportunity_store
     ids = _seed_many(store, 7)

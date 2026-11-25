@@ -4,6 +4,12 @@ import { readOpportunityCache, writeOpportunityCache } from "../utils/opportunit
 // Shared with the phone app: its Gradle build bakes this file into BuildConfig.SKIP_REASONS.
 import SKIP_REASONS from "./skipReasons.json";
 
+// Skip reasons that ask for a detail, with the prompt shown for it; the detail rides along in the reason text ("Not my field — data science", "Location — Zug").
+const DETAIL_PROMPTS = {
+  "Not my field": "Which field does it lean towards?",
+  Location: "Which location have we seen too much of?",
+};
+
 /**
  * Jobs from the opportunity pipeline (OPPORTUNITY_PIPELINE_PLAN.md §4.8): triage alert proposals,
  * attach posting text, and craft the final letter from the drafts the desktop batch wrote.
@@ -18,6 +24,27 @@ export const TABS = [
   { key: "skipped", label: "Skipped", statuses: ["skipped"] },
   { key: "archived", label: "Archived", statuses: ["archived"] },
 ];
+
+/**
+ * What each stage needs, driving the tab colors: "action" tabs wait on you (approve/send text/skip,
+ * craft the letter), "auto" tabs the desktop advances on its own (rate, draft under the rolling 24h
+ * cap, archive after 3 days — batch.py run_cycle), "parked" tabs nothing happens in.
+ */
+const TAB_CATEGORY = {
+  proposed: { kind: "action", hint: "Nothing moves until you act: approve (or send the posting text), or skip." },
+  rated: { kind: "auto", hint: "The desktop drafts the best-rated jobs under the rolling 24h cap; the rest archive after 3 days." },
+  drafting: { kind: "auto", hint: "Queued jobs are rated on the next desktop wake and drafts finish on their own; a failed job needs Retry." },
+  ready: { kind: "action", hint: "Drafts are waiting: open the job and craft the letter." },
+  applied: { kind: "parked", hint: "Finished — nothing more happens here." },
+  skipped: { kind: "parked", hint: "Skipped — one click brings it back to Proposed." },
+  archived: { kind: "parked", hint: "The desktop leaves archived jobs alone unless you re-enable them." },
+};
+
+// Tab theme colors follow the card chips (Chip tones bad/good): red = action, green = automatic.
+const TAB_THEMES = {
+  action: { solid: "#dc2626", text: "#b91c1c", tint: "#fef2f2" },
+  auto: { solid: "#16a34a", text: "#15803d", tint: "#f0fdf4" },
+};
 
 const STAGE_LABELS = {
   applied: "applied",
@@ -75,6 +102,16 @@ function fitStars(score) {
   return `${"★".repeat(full)}${"☆".repeat(5 - full)}`;
 }
 
+/**
+ * Proposed-tab order: items rated above 3 first (highlighted green), then unrated ones — no text,
+ * no color — then items rated below 3 (orange). A rating of exactly 3 is neutral: middle, no color.
+ */
+export function proposedRank(opp) {
+  const score = effectiveFit(opp);
+  if (score == null || score === 3) return 1;
+  return score > 3 ? 0 : 2;
+}
+
 const VENDOR_LABELS = { claude_code: "Claude Code" };
 
 export function tabForStatus(status) {
@@ -95,6 +132,16 @@ const buttonStyle = (primary = false, disabled = false) => ({
   opacity: disabled ? 0.6 : 1,
   fontSize: 14,
 });
+
+/** Tab color by category: action with items is a solid red tint, action empty is dashed and faded, auto is green; the active tab goes solid. */
+function tabStyle(tab, active, count) {
+  const kind = TAB_CATEGORY[tab.key]?.kind || "parked";
+  const theme = TAB_THEMES[kind];
+  if (!theme) return buttonStyle(active);
+  if (active) return { ...buttonStyle(true), backgroundColor: theme.solid, border: `1px solid ${theme.solid}` };
+  if (kind === "action" && !count) return { ...buttonStyle(false), border: `1px dashed ${theme.solid}`, color: theme.text, opacity: 0.55 };
+  return { ...buttonStyle(false), border: `1px solid ${theme.solid}`, color: theme.text, backgroundColor: theme.tint };
+}
 
 function Chip({ children, tone = "neutral" }) {
   const colors = {
@@ -195,6 +242,9 @@ function Reenable({ opp, busy, onAction }) {
 
 function OpportunityCard({ opp, highlighted, busy, onAction }) {
   const [skipOpen, setSkipOpen] = useState(false);
+  const [detailReason, setDetailReason] = useState(null);
+  const [detailPrompt, setDetailPrompt] = useState("");
+  const [detailText, setDetailText] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [guideOpen, setGuideOpen] = useState(false);
@@ -202,6 +252,10 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
   const [outline, setOutline] = useState("");
   const status = opp.status;
   const fit = opp.fit_summary || {};
+  const fitScore = effectiveFit(opp);
+  // Proposed-tab highlight by rating: green above 3, orange below 3; exactly 3 or unrated stays neutral.
+  const ratingTone =
+    ["proposed", "approved"].includes(status) ? (fitScore != null && fitScore > 3 ? "good" : fitScore != null && fitScore < 3 ? "warn" : null) : null;
   const failed = opp.vendors_failed || {};
   const meta = [opp.company, opp.location, opp.source].filter(Boolean).join(" · ");
   const title = opp.title || opp.url || "Untitled job";
@@ -209,12 +263,13 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
   return (
     <div
       data-testid={`opportunity-${opp.id}`}
+      data-rating-tone={ratingTone || ""}
       style={{
         padding: 14,
         marginBottom: 10,
-        border: `1px solid ${highlighted ? "#3b82f6" : "var(--border-color)"}`,
+        border: `1px solid ${highlighted ? "#3b82f6" : ratingTone === "good" ? "#16a34a" : ratingTone === "warn" ? "#d97706" : "var(--border-color)"}`,
         borderRadius: 8,
-        backgroundColor: "var(--card-bg)",
+        backgroundColor: !highlighted && ratingTone === "good" ? "#f0fdf4" : !highlighted && ratingTone === "warn" ? "#fef3c7" : "var(--card-bg)",
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -230,6 +285,15 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
           </div>
           {meta && <div style={{ fontSize: 13, opacity: 0.8 }}>{meta}</div>}
           <div style={{ fontSize: 12, opacity: 0.7, marginTop: 2 }}>{status === "done" && opp.no_letter ? "no letter needed" : STATUS_LABELS[status] || status}</div>
+          {["proposed", "approved"].includes(status) && fitScore != null && (
+            <div
+              data-testid={`fit-line-${opp.id}`}
+              style={{ fontSize: 12, marginTop: 2, color: ratingTone === "good" ? "#15803d" : ratingTone === "warn" ? "#b45309" : undefined }}
+            >
+              Fit: <span style={{ fontSize: 12 }}>{fitStars(fitScore)}</span> {fitScore.toFixed(1)}
+              {opp.fit_score_user != null && " (yours)"}
+            </div>
+          )}
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-start" }}>
           {(status === "proposed" || status === "skipped") && opp.has_capture && (
@@ -366,6 +430,12 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
               disabled={busy}
               style={buttonStyle(false, busy)}
               onClick={() => {
+                const prompt = DETAIL_PROMPTS[reason];
+                if (prompt) {
+                  setDetailReason(reason);
+                  setDetailPrompt(prompt);
+                  return;
+                }
                 setSkipOpen(false);
                 onAction("skip", opp, { reason });
               }}
@@ -373,6 +443,45 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
               {reason}
             </button>
           ))}
+        </div>
+      )}
+      {detailPrompt && (
+        <div style={{ marginTop: 8, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <input
+            aria-label={detailPrompt}
+            value={detailText}
+            onChange={(e) => setDetailText(e.target.value)}
+            placeholder={`${detailPrompt} (optional)`}
+            style={{ fontSize: 14, padding: 6 }}
+          />
+          <button
+            type="button"
+            disabled={busy}
+            style={buttonStyle(true, busy)}
+            onClick={() => {
+              const detail = detailText.trim();
+              const reason = detailReason;
+              setDetailPrompt("");
+              setDetailReason(null);
+              setSkipOpen(false);
+              setDetailText("");
+              onAction("skip", opp, { reason: detail ? `${reason} — ${detail}` : reason });
+            }}
+          >
+            Confirm skip
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            style={buttonStyle(false, busy)}
+            onClick={() => {
+              setDetailPrompt("");
+              setDetailReason(null);
+              setDetailText("");
+            }}
+          >
+            Cancel
+          </button>
         </div>
       )}
       {guideOpen && (
@@ -564,6 +673,8 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
   }, [singleStage, stage, tab, highlightId, items, counts]);
 
   const visible = items.filter((o) => (TABS.find((t) => t.key === activeTab)?.statuses || []).includes(o.status));
+  // Proposed tab: rated >3 first, unrated (no text) in the middle, rated <3 last.
+  if (activeTab === "proposed") visible.sort((a, b) => proposedRank(a) - proposedRank(b));
   const stageLabel = TABS.find((t) => t.key === activeTab)?.label || "Jobs";
 
   // Every vendor error on the page in one banner with a counter — not one notification per error.
@@ -675,23 +786,41 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
       )}
 
       {!singleStage && (
-        <div role="tablist" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              role="tab"
-              type="button"
-              aria-selected={activeTab === t.key}
-              onClick={() => setTab(t.key)}
-              style={{
-                ...buttonStyle(activeTab === t.key),
-                fontWeight: activeTab === t.key ? 600 : 400,
-              }}
-            >
-              {t.label} ({counts[t.key] || 0})
-            </button>
-          ))}
-        </div>
+        <>
+          <div role="tablist" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+            {TABS.map((t) => {
+              const active = activeTab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  role="tab"
+                  type="button"
+                  data-category={TAB_CATEGORY[t.key]?.kind || "parked"}
+                  aria-selected={active}
+                  title={TAB_CATEGORY[t.key]?.hint}
+                  onClick={() => setTab(t.key)}
+                  style={{
+                    ...tabStyle(t, active, counts[t.key] || 0),
+                    fontWeight: active ? 600 : 400,
+                  }}
+                >
+                  {t.label} ({counts[t.key] || 0})
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 12, fontSize: 12, opacity: 0.75 }}>
+            <span>
+              <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, backgroundColor: "#dc2626", marginRight: 5 }} />
+              needs your action
+            </span>
+            <span>
+              <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, backgroundColor: "#16a34a", marginRight: 5 }} />
+              the desktop proceeds on its own
+            </span>
+            <span>neutral: parked, nothing happens</span>
+          </div>
+        </>
       )}
 
       {error && (

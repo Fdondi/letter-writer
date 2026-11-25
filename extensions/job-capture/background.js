@@ -202,7 +202,9 @@ async function ingestAndOpen(tab) {
     return;
   }
 
-  if (await getQueueJobs()) {
+  const queue = await getQueueJobs();
+  let directError = "";
+  if (queue) {
     const direct = await queueDirectly(payload);
     if (direct && direct.opportunity_id) {
       // Queued in Firestore (or an approved job's posting): the desktop drafts it on its next run.
@@ -211,24 +213,27 @@ async function ingestAndOpen(tab) {
       refreshAll();
       return;
     }
-    if (direct && direct.error) {
-      await setBadge("!", `Letter Writer: ${direct.error}`, tab.id);
+    if (direct && direct.fallback) {
+      // No sign-in API on this browser (Firefox for Android) — no Firestore access and no app
+      // server there, so the Letter Writer app queues the job instead.
+      await handoffToApp(payload, tab.id);
       return;
     }
-    // {fallback: true}: no sign-in API on this browser (Firefox for Android) — no Firestore
-    // access and no app server there, so the Letter Writer app queues the job instead.
-    await handoffToApp(payload, tab.id);
-    return;
+    // Sign-in or the Firestore write failed: the local server (when running) queues the job, or
+    // attaches the page to the approved job it is the posting of.
+    directError = (direct && direct.error) || "Firestore queueing failed";
+    console.warn("Direct queueing failed; trying the local server:", directError);
   }
 
   const origin = await getOrigin();
   await ensureOriginPermission(origin);
   let ingest;
   try {
-    ingest = await ingestAtOrigin(origin, payload);
+    ingest = await ingestAtOrigin(origin, queue ? { ...payload, queue: true } : payload);
   } catch (e) {
     console.error("Ingest failed:", e);
-    await setBadge("!", describeFetchError(e, origin));
+    const serverError = describeFetchError(e, origin);
+    await setBadge("!", directError ? `Letter Writer: ${directError} — local server: ${serverError}` : serverError);
     return;
   }
 
@@ -380,10 +385,10 @@ async function autoCapture(tab) {
     const direct = await queueDirectly(payload, { interactive: false });
     if (direct && direct.opportunity_id) {
       await setBadge("✓", successTitle(direct, payload.title), tab.id);
-    } else if (direct && direct.error) {
-      console.warn("Auto-capture queueing failed:", direct.error);
     } else {
-      // Not signed in (no interactive sign-in on a page load) or no sign-in API: server fallback.
+      // Not signed in (no interactive sign-in on a page load), or the Firestore write failed:
+      // the local server attaches the page to the approved job.
+      if (direct && direct.error) console.warn("Auto-capture queueing failed; trying the local server:", direct.error);
       const ingest = await ingestAtOrigin(origin, payload);
       if (ingest.opportunity_id) {
         await setBadge("✓", successTitle(ingest, payload.title), tab.id);

@@ -634,6 +634,40 @@ def _rate_failed(store: ops.OpportunityStore, opp: Dict[str, Any], user_id: str,
         pass  # another run moved the job on meanwhile
 
 
+def _extract_fit(store: ops.OpportunityStore, opp: Dict[str, Any], user_id: str) -> Tuple[Dict[str, Any], Optional[float], Dict[str, Any]]:
+    """Run the capture extraction for one job that has posting text and compute its fit fields:
+    (session state with the capture fingerprint, fit score, fields to store)."""
+    from .firestore_store import get_user_data
+    from letter_writer_server.api.extract_pipeline import run_capture_extract
+
+    opp_id = opp["id"]
+    capture = opp.get("capture") or {}
+    text, html = str(capture.get("text") or ""), str(capture.get("html") or "")
+    user_data = get_user_data(user_id, use_cache=False) or {}
+    data = headless.initial_session(user_id, user_data)
+    if not str(data.get("cv_text") or "").strip():
+        raise BatchError("No CV in the profile (personal_data.cv_revisions is empty).")
+    fingerprint = capture_fingerprint(text, html)
+    session_key = f"opportunity-{opp_id}"
+    with headless.headless_session(data, session_key) as sess:
+        extract = run_capture_extract(cast(Any, sess), visible_text=text, html=html, source_url=str(opp.get("url") or ""))
+        sess["selected_top_docs"] = list(extract.get("top_docs") or [])
+        state = dict(sess)
+    extraction = extract.get("extraction") or {}
+    state["capture_fingerprint"] = fingerprint
+    state["vendors"] = {}
+    score = fit_scores.fit_score(extraction.get("competences"))
+    fields: Dict[str, Any] = {
+        "fit_score": score,
+        "fit_summary": fit_summary(extraction),
+        "fit_rated_at": datetime.now(timezone.utc),
+    }
+    for field, key in (("title", "job_title"), ("company", "company_name"), ("location", "location")):
+        if not str(opp.get(field) or "").strip() and extraction.get(key):
+            fields[field] = str(extraction[key]).strip()
+    return state, score, fields
+
+
 def rate_captured(
     store: ops.OpportunityStore,
     user_id: str,
@@ -645,13 +679,11 @@ def rate_captured(
     with its ``fit_score`` (the weighted competence match the web intake shows) and ``fit_summary``.
 
     The extraction (competences, metadata, similar letters) is stored as the job's state, so the
-    later drafting reuses it and pays for it once. A job that cannot be extracted (no CV, empty
-    capture) becomes ``failed`` with the reason. When the spending limit blocks extraction, the jobs
-    stay ``captured`` and are rated on a later wake.
+    later drafting reuses it and pays for it once — a job already rated while proposed
+    (:func:`rate_proposed_text`) is moved to ``rated`` without extracting again. A job that cannot
+    be extracted (no CV, empty capture) becomes ``failed`` with the reason. When the spending limit
+    blocks extraction, the jobs stay ``captured`` and are rated on a later wake.
     """
-    from .firestore_store import get_user_data
-    from letter_writer_server.api.extract_pipeline import run_capture_extract
-
     waiting = store.list_by_status(ops.CAPTURED, user_id)
     epoch = datetime.min.replace(tzinfo=timezone.utc)
     waiting.sort(key=lambda o: (ops.as_utc((o.get("capture") or {}).get("captured_at")) or ops.as_utc(o.get("updated_at")) or epoch))
@@ -669,38 +701,61 @@ def rate_captured(
             report.append({"id": opp_id, "status": ops.FAILED, "error": "The job has no captured posting text."})
             continue
         try:
-            user_data = get_user_data(user_id, use_cache=False) or {}
-            data = headless.initial_session(user_id, user_data)
-            if not str(data.get("cv_text") or "").strip():
-                raise BatchError("No CV in the profile (personal_data.cv_revisions is empty).")
-            fingerprint = capture_fingerprint(text, html)
-            session_key = f"opportunity-{opp_id}"
-            with headless.headless_session(data, session_key) as sess:
-                extract = run_capture_extract(cast(Any, sess), visible_text=text, html=html, source_url=str(opp.get("url") or ""))
-                sess["selected_top_docs"] = list(extract.get("top_docs") or [])
-                state = dict(sess)
-            extraction = extract.get("extraction") or {}
-            state["capture_fingerprint"] = fingerprint
-            state["vendors"] = {}
-            score = fit_scores.fit_score(extraction.get("competences"))
-            fields: Dict[str, Any] = {
-                "fit_score": score,
-                "fit_summary": fit_summary(extraction),
-                "fit_rated_at": datetime.now(timezone.utc),
-            }
-            for field, key in (("title", "job_title"), ("company", "company_name"), ("location", "location")):
-                if not str(opp.get(field) or "").strip() and extraction.get(key):
-                    fields[field] = str(extraction[key]).strip()
+            prior_state = store.load_state(opp_id, user_id) or {}
+            if opp.get("fit_score") is not None and prior_state.get("capture_fingerprint") == capture_fingerprint(text, html):
+                # Rated already while proposed (rate_proposed_text): reuse it, pay for the extraction once.
+                score = opp.get("fit_score")
+                fields = {"fit_score": score, "fit_summary": opp.get("fit_summary") or {}, "fit_rated_at": opp.get("fit_rated_at") or datetime.now(timezone.utc)}
+            else:
+                state, score, fields = _extract_fit(store, opp, user_id)
+                if not dry_run:
+                    store.save_state(opp_id, headless.persistable_state(state))
             if dry_run:
                 report.append({"id": opp_id, "status": ops.RATED, "fit_score": score, "dry_run": True})
                 continue
-            store.save_state(opp_id, headless.persistable_state(state))
             store.set_status(opp_id, ops.RATED, from_states=[ops.CAPTURED], user_id=user_id, fields=fields)
             report.append({"id": opp_id, "status": ops.RATED, "fit_score": score})
         except Exception as exc:
             logger.exception("rating %s failed", opp_id)
             _rate_failed(store, opp, user_id, f"{type(exc).__name__}: {exc}")
             report.append({"id": opp_id, "status": ops.FAILED, "error": str(exc)[:200]})
+    return report
+
+
+def rate_proposed_text(
+    store: ops.OpportunityStore,
+    user_id: str,
+    *,
+    spending_check: Optional[Callable[[str], Optional[str]]] = default_spending_check,
+    dry_run: bool = False,
+) -> List[Dict[str, Any]]:
+    """Fit-rate every ``proposed`` job that already has its posting text (oldest capture first), so
+    the Proposed tab can sort and highlight by the rating before the job is even approved. The
+    status stays ``proposed``: only the fit fields are set, plus the extraction as the job's state,
+    so the later captured→rated pass reuses it and pays once. A job that cannot be extracted stays
+    unrated — it is not failed, it can still be approved or skipped. When the spending limit blocks
+    extraction, the jobs stay unrated and are tried on a later wake."""
+    waiting = [o for o in store.list_by_status(ops.PROPOSED, user_id) if ops.has_capture_text(o) and o.get("fit_score") is None]
+    epoch = datetime.min.replace(tzinfo=timezone.utc)
+    waiting.sort(key=lambda o: (ops.as_utc((o.get("capture") or {}).get("captured_at")) or ops.as_utc(o.get("updated_at")) or epoch))
+    if spending_check is not None:
+        blocked = spending_check(user_id)
+        if blocked:
+            return [{"id": o["id"], "status": ops.PROPOSED, "deferred": blocked} for o in waiting]
+    report: List[Dict[str, Any]] = []
+    for opp in waiting:
+        opp_id = opp["id"]
+        try:
+            state, score, fields = _extract_fit(store, opp, user_id)
+            if dry_run:
+                report.append({"id": opp_id, "status": ops.PROPOSED, "fit_score": score, "dry_run": True})
+                continue
+            store.save_state(opp_id, headless.persistable_state(state))
+            store.update_fields(opp_id, fields)
+            report.append({"id": opp_id, "status": ops.PROPOSED, "fit_score": score})
+        except Exception as exc:
+            logger.exception("rating proposed %s failed", opp_id)
+            report.append({"id": opp_id, "status": ops.PROPOSED, "error": str(exc)[:200]})
     return report
 
 
@@ -794,11 +849,12 @@ def run_cycle(
     dry_run: bool = False,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """One wake of the daemon: archive expired rated jobs, extract and fit-rate every captured
-    job, then draft the best rated ones under the rolling 24h cap. Returns what happened, for the
-    routine's log."""
+    """One wake of the daemon: archive expired rated jobs, fit-rate the proposed jobs that already
+    have their text and every captured job, then draft the best rated ones under the rolling 24h
+    cap. Returns what happened, for the routine's log."""
     now = now or datetime.now(timezone.utc)
     archived = archive_expired(store, user_id, archive_days, now=now)
+    proposed_rated = rate_proposed_text(store, user_id, spending_check=spending_check, dry_run=dry_run)
     rated = rate_captured(store, user_id, spending_check=spending_check, dry_run=dry_run)
     picked = select_for_drafting(store, user_id, daily_cap, now=now)
     drafted: List[Dict[str, Any]] = []
@@ -817,6 +873,7 @@ def run_cycle(
             )
     return {
         "archived": archived,
+        "proposed_rated": proposed_rated,
         "rated": rated,
         "picked": [o["id"] for o in picked],
         "drafted": drafted,

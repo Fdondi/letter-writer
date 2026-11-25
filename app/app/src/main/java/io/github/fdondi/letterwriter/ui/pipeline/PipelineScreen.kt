@@ -101,6 +101,12 @@ fun rememberJobs(graph: AppGraph, sub: String, retry: Int): JobsLoad {
 // Same list as the web app: letter_writer_web/src/components/skipReasons.json, baked in by Gradle.
 private val SKIP_REASONS = BuildConfig.SKIP_REASONS.toList()
 
+// Skip reasons that ask for a detail, with the prompt shown for it; the detail rides along in the reason text ("Not my field — data science", "Location — Zug").
+private val DETAIL_PROMPTS = mapOf(
+    "Not my field" to "Which field does it lean towards? (optional)",
+    "Location" to "Which location have we seen too much of? (optional)",
+)
+
 /** Statuses a job can be skipped from: not while the desktop drafts it. */
 private val SKIPPABLE = setOf(
     OpportunityStatus.PROPOSED,
@@ -550,6 +556,7 @@ private fun GuidanceDialog(onDismiss: () -> Unit, onApprove: (Guidance) -> Unit)
 @Composable
 private fun SkipDialog(onDismiss: () -> Unit, onSkip: (String) -> Unit) {
     var reason by remember { mutableStateOf("") }
+    var fieldDetail by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Skip this job?") },
@@ -558,10 +565,19 @@ private fun SkipDialog(onDismiss: () -> Unit, onSkip: (String) -> Unit) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (r in SKIP_REASONS) FilterChip(selected = reason == r, onClick = { reason = r }, label = { Text(r) })
                 }
+                DETAIL_PROMPTS[reason]?.let { prompt ->
+                    OutlinedTextField(value = fieldDetail, onValueChange = { fieldDetail = it }, label = { Text(prompt) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
                 OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { onSkip(reason.trim()) }) { Text("Skip") } },
+        confirmButton = {
+            TextButton(onClick = {
+                val r = reason.trim()
+                val detail = fieldDetail.trim()
+                onSkip(if (DETAIL_PROMPTS.containsKey(r) && detail.isNotEmpty()) "$r — $detail" else r)
+            }) { Text("Skip") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

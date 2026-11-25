@@ -2,7 +2,7 @@
 
 Send the current job-posting tab to Letter Writer (queued for the desktop batch by default; see *Queuing jobs* below). The extension grabs visible text and HTML.
 
-With queueing on, the extension writes the job **straight to Firestore** — the same write the phone app makes — so no local server is involved at all. It signs in with Google (the account the phone app uses) and the Firestore rules identify you by the Google account (`firebase/firestore.rules`: writes need a Google-linked token whose `sub` is your `user_id`). With queueing off, the page goes to the local app instead: the session cookie is `HttpOnly` and `SameSite=Lax`, so the extension cannot call authenticated APIs itself; ingest is unauthenticated and local-only and identifies you by the session cookie it sends, or by `OPPORTUNITY_OWNER_USER_ID` on the backend.
+With queueing on, the extension writes the job **straight to Firestore** — the same write the phone app makes — so no local server is needed. When sign-in or that write fails, it falls back to the local app's ingest (queued, or attached to the approved job the page is the posting of). It signs in with Google (the account the phone app uses) and the Firestore rules identify you by the Google account (`firebase/firestore.rules`: writes need a Google-linked token whose `sub` is your `user_id`). With queueing off, the page goes to the local app instead: the session cookie is `HttpOnly` and `SameSite=Lax`, so the extension cannot call authenticated APIs itself; ingest is unauthenticated and local-only and identifies you by the session cookie it sends, or by `OPPORTUNITY_OWNER_USER_ID` on the backend.
 
 ## Packaged install (no Developer mode)
 
