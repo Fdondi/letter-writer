@@ -363,8 +363,8 @@ def write_cover_letter(
     letters: dict[str, dict] = {}
 
     if model_vendor is None:
-        # claude_code spends the Claude subscription; it runs only when asked for by name.
-        all_vendors = [mv for mv in ModelVendor if mv != ModelVendor.CLAUDE_CODE]
+        # claude_code and cursor spend a subscription; they run only when asked for by name.
+        all_vendors = [mv for mv in ModelVendor if mv not in (ModelVendor.CLAUDE_CODE, ModelVendor.CURSOR)]
         with ThreadPoolExecutor(max_workers=len(all_vendors)) as executor:
             futures = {
                 executor.submit(

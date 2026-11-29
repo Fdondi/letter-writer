@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
 import { readOpportunityCache, writeOpportunityCache } from "../utils/opportunityCache";
+import { vendorLabel } from "../utils/vendorLabels";
 // Shared with the phone app: its Gradle build bakes this file into BuildConfig.SKIP_REASONS.
 import SKIP_REASONS from "./skipReasons.json";
 
@@ -14,11 +15,15 @@ const DETAIL_PROMPTS = {
  * Jobs from the opportunity pipeline (OPPORTUNITY_PIPELINE_PLAN.md §4.8): triage alert proposals,
  * attach posting text, and craft the final letter from the drafts the desktop batch wrote.
  */
+const lettersPending = (opp) => (opp?.vendors_pending || []).length > 0;
+
 export const TABS = [
   // "approved" is the retired "needs text" wait: such jobs are reviewed again like proposals without text.
   { key: "proposed", label: "Proposed", statuses: ["proposed", "approved"] },
   { key: "rated", label: "Rated", statuses: ["rated"] },
   { key: "drafting", label: "Drafting", statuses: ["captured", "drafting", "failed"] },
+  // Ready covers both: all letters in, and still waiting on one out at a vendor's batch API
+  // (the desktop adds it when it comes) — the Ready tab splits them into sections (READY_SECTIONS).
   { key: "ready", label: "Ready", statuses: ["ready"] },
   { key: "applied", label: "Applied", statuses: ["done", "applied"] },
   { key: "skipped", label: "Skipped", statuses: ["skipped"] },
@@ -45,6 +50,12 @@ const TAB_THEMES = {
   action: { solid: "#dc2626", text: "#b91c1c", tint: "#fef2f2" },
   auto: { solid: "#16a34a", text: "#15803d", tint: "#f0fdf4" },
 };
+
+/** The Ready tab's sections: all letters in first, then the partially ready ones still waiting. */
+export const READY_SECTIONS = [
+  { key: "ready", label: "Ready", match: (opp) => !lettersPending(opp) },
+  { key: "partially_ready", label: "Partially ready", match: lettersPending },
+];
 
 const STAGE_LABELS = {
   applied: "applied",
@@ -112,15 +123,17 @@ export function proposedRank(opp) {
   return score > 3 ? 0 : 2;
 }
 
-const VENDOR_LABELS = { claude_code: "Claude Code" };
+/** Jobs nobody acts on any more: their vendor errors stay on the card, out of the page's banner. */
+const SETTLED_STATUSES = new Set(["done", "applied", "skipped", "archived"]);
 
-export function tabForStatus(status) {
-  return (TABS.find((t) => t.statuses.includes(status)) || TABS[0]).key;
+export function inTab(tab, opp) {
+  return tab.statuses.includes(opp.status) && (!tab.match || tab.match(opp));
 }
 
-function vendorLabel(v) {
-  return VENDOR_LABELS[v] || v;
+export function tabForStatus(status, opp = {}) {
+  return (TABS.find((t) => inTab(t, { ...opp, status })) || TABS[0]).key;
 }
+
 
 const buttonStyle = (primary = false, disabled = false) => ({
   padding: "6px 12px",
@@ -165,6 +178,126 @@ function Chip({ children, tone = "neutral" }) {
     >
       {children}
     </span>
+  );
+}
+
+/** The readable reason in a vendor error: its first line, without the Python exception class and
+ *  without the repr/JSON dump that often follows ("…after 2 attempts: [ThinkChunk(…"). */
+export function errorReason(raw) {
+  let s = String(raw ?? "").trim().split("\n")[0].trim();
+  s = s.replace(/^[A-Za-z_][\w.]*(Error|Exception):\s*/, "");
+  const dump = s.search(/\s[[{]/);
+  if (dump > 0) s = s.slice(0, dump).replace(/[\s:;,-]+$/, "");
+  return s.length > 160 ? `${s.slice(0, 157)}…` : s;
+}
+
+/** Copy text to the clipboard; resolves false when the browser refuses (the UI then shows nothing). */
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Brief "copied" confirmation next to a click-to-copy element. */
+function useCopied() {
+  const [copied, setCopied] = useState(false);
+  const copy = useCallback(
+    async (text) => {
+      if (await copyToClipboard(text)) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }
+    },
+    []
+  );
+  return [copied, copy];
+}
+
+/** The whole error text, in a popup; the text and the Copy button both copy it on click. */
+function ErrorDetails({ title, error, onClose }) {
+  const [copied, copy] = useCopied();
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div
+      onClick={onClose}
+      style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "var(--card-bg)",
+          color: "var(--text-color)",
+          border: "1px solid var(--border-color)",
+          borderRadius: 8,
+          padding: 16,
+          width: "min(800px, 90vw)",
+          maxHeight: "80vh",
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+          <strong>{title}</strong>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button type="button" style={buttonStyle()} onClick={() => copy(error)}>
+              {copied ? "Copied!" : "Copy"}
+            </button>
+            <button type="button" style={buttonStyle()} onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+        <pre
+          onClick={() => copy(error)}
+          title="Click to copy the full error"
+          style={{ margin: 0, overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12, cursor: "copy" }}
+        >
+          {error}
+        </pre>
+      </div>
+    </div>
+  );
+}
+
+/** One failed vendor: the reason in plain sight — click it to copy the whole error — and the
+ *  full error in a popup (also copyable) when the reason says less than the error. */
+function FailedVendor({ vendor, error }) {
+  const [open, setOpen] = useState(false);
+  const [copied, copy] = useCopied();
+  const full = String(error ?? "").trim();
+  const reason = errorReason(full);
+  return (
+    <div style={{ display: "flex", gap: 6, alignItems: "baseline", flexWrap: "wrap", fontSize: 13 }}>
+      <Chip tone="bad">{vendor} failed</Chip>
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={() => copy(full)}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && copy(full)}
+        title="Click to copy the full error"
+        style={{ overflowWrap: "anywhere", flex: "1 1 200px", cursor: "copy", textDecoration: "underline dotted" }}
+      >
+        {reason}
+      </span>
+      {copied && <span style={{ fontSize: 12, color: "#16a34a" }}>copied</span>}
+      {reason !== full && (
+        <button type="button" style={{ ...buttonStyle(), padding: "1px 8px", fontSize: 12 }} onClick={() => setOpen(true)}>
+          Details
+        </button>
+      )}
+      {open && <ErrorDetails title={`${vendor} failed`} error={full} onClose={() => setOpen(false)} />}
+    </div>
   );
 }
 
@@ -237,6 +370,65 @@ function Reenable({ opp, busy, onAction }) {
         Re-enable
       </button>
     </div>
+  );
+}
+
+/** The open questions the desktop's drafts ask you (feedback items in INPUT_NEEDED): a chip with
+ *  the count that expands on click to list them, each with its vendor and the quoted passage. */
+function InputNeeded({ opp }) {
+  const [open, setOpen] = useState(false);
+  const items = Array.isArray(opp.input_needed) ? opp.input_needed : [];
+  const count = Number(opp.input_needed_count) > 0 ? Number(opp.input_needed_count) : items.length;
+  if (!count) return null;
+  return (
+    <span style={{ display: "inline-block" }}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        title={open ? "Hide the questions" : "Show the questions the drafts ask you"}
+        style={{
+          padding: "1px 8px",
+          marginRight: 6,
+          marginBottom: 4,
+          borderRadius: 10,
+          border: "1px solid #d97706",
+          background: "transparent",
+          color: "inherit",
+          fontSize: 12,
+          whiteSpace: "nowrap",
+          cursor: "pointer",
+        }}
+      >
+        {count} questions for you
+        <span style={{ marginLeft: 4 }}>{open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+        <div style={{ margin: "2px 0 6px", fontSize: 13 }}>
+          {items.length > 0 ? (
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {items.map((q, i) => (
+                <li key={q.id || i} style={{ marginBottom: 6 }}>
+                  <span style={{ fontSize: 11, opacity: 0.7 }}>
+                    {vendorLabel(q.vendor)}
+                    {q.category ? ` · ${q.category}` : ""}
+                  </span>
+                  <div>{q.user_instructions || q.observation || "—"}</div>
+                  {q.user_instructions && q.observation && <div style={{ opacity: 0.8 }}>{q.observation}</div>}
+                  {q.quote && (
+                    <div style={{ opacity: 0.75, fontStyle: "italic", marginTop: 2 }}>
+                      “{q.quote}”
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span style={{ opacity: 0.7 }}>Open the letter (Craft letter / Continue letter) to read them with the drafts.</span>
+          )}
+        </div>
+      )}
+    </span>
   );
 }
 
@@ -385,19 +577,22 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
           <Reenable opp={opp} busy={busy} onAction={onAction} />
         </>
       )}
-      {(opp.vendors_done?.length > 0 || Object.keys(failed).length > 0 || opp.input_needed_count > 0) && (
+      {(opp.vendors_done?.length > 0 || Object.keys(failed).length > 0 || opp.vendors_pending?.length > 0 || opp.input_needed_count > 0) && (
         <div style={{ marginTop: 6, fontSize: 13 }}>
           {(opp.vendors_done || []).map((v) => (
             <Chip key={`d-${v}`} tone="good">
               {vendorLabel(v)}
             </Chip>
           ))}
-          {Object.entries(failed).map(([v, err]) => (
-            <span key={`f-${v}`} title={String(err)}>
-              <Chip tone="bad">{vendorLabel(v)} failed</Chip>
+          {(opp.vendors_pending || []).map((v) => (
+            <span key={`p-${v}`} title="Still out at the vendor's batch API; the desktop adds it within a day.">
+              <Chip>{vendorLabel(v)} letter coming</Chip>
             </span>
           ))}
-          {opp.input_needed_count > 0 && <Chip tone="warn">{opp.input_needed_count} questions for you</Chip>}
+          <InputNeeded opp={opp} />
+          {Object.entries(failed).map(([v, err]) => (
+            <FailedVendor key={`f-${v}`} vendor={vendorLabel(v)} error={err} />
+          ))}
         </div>
       )}
       {status === "skipped" && opp.skip_reason && <div style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>Skipped: {opp.skip_reason}</div>}
@@ -581,7 +776,7 @@ export function useOpportunities() {
 
   const counts = useMemo(() => {
     const out = {};
-    for (const t of TABS) out[t.key] = items.filter((o) => t.statuses.includes(o.status)).length;
+    for (const t of TABS) out[t.key] = items.filter((o) => inTab(t, o)).length;
     return out;
   }, [items]);
 
@@ -591,7 +786,7 @@ export function useOpportunities() {
 /** The stage a job list opens on: the highlighted job's, else the first with work in it. */
 export function defaultStage(items, counts, highlightId = null) {
   const highlighted = highlightId && items.find((o) => o.id === highlightId);
-  if (highlighted) return tabForStatus(highlighted.status);
+  if (highlighted) return tabForStatus(highlighted.status, highlighted);
   return (TABS.find((t) => !["applied", "skipped", "archived"].includes(t.key) && counts[t.key] > 0) || TABS[0]).key;
 }
 
@@ -672,16 +867,19 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
     return defaultStage(items, counts, highlightId);
   }, [singleStage, stage, tab, highlightId, items, counts]);
 
-  const visible = items.filter((o) => (TABS.find((t) => t.key === activeTab)?.statuses || []).includes(o.status));
+  const activeTabDef = TABS.find((t) => t.key === activeTab);
+  const visible = activeTabDef ? items.filter((o) => inTab(activeTabDef, o)) : [];
   // Proposed tab: rated >3 first, unrated (no text) in the middle, rated <3 last.
   if (activeTab === "proposed") visible.sort((a, b) => proposedRank(a) - proposedRank(b));
   const stageLabel = TABS.find((t) => t.key === activeTab)?.label || "Jobs";
 
   // Every vendor error on the page in one banner with a counter — not one notification per error.
+  // Settled jobs (applied, skipped, archived) keep their errors on the card but not in the banner.
   const vendorErrors = useMemo(() => {
     let count = 0;
     const jobs = new Set();
     for (const o of items) {
+      if (SETTLED_STATUSES.has(o.status)) continue;
       const n = Object.keys(o.vendors_failed || {}).length;
       if (n > 0) {
         count += n;
@@ -831,9 +1029,23 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
       {notice && <div style={{ marginBottom: 10, opacity: 0.85 }}>{notice}</div>}
 
       {visible.length === 0 && !loading && <div style={{ opacity: 0.7, padding: "12px 0" }}>Nothing here.</div>}
-      {visible.map((opp) => (
-        <OpportunityCard key={opp.id} opp={opp} highlighted={opp.id === highlightId} busy={busyId === opp.id} onAction={onAction} />
-      ))}
+      {activeTab === "ready"
+        ? READY_SECTIONS.map((section) => {
+            const sectionItems = visible.filter((o) => section.match(o));
+            return (
+              <section key={section.key} data-testid={`ready-section-${section.key}`} style={{ marginBottom: 4 }}>
+                <h3 style={{ margin: "0 0 8px", fontSize: 15, fontWeight: 600 }}>
+                  {section.label} ({sectionItems.length})
+                </h3>
+                {sectionItems.map((opp) => (
+                  <OpportunityCard key={opp.id} opp={opp} highlighted={opp.id === highlightId} busy={busyId === opp.id} onAction={onAction} />
+                ))}
+              </section>
+            );
+          })
+        : visible.map((opp) => (
+            <OpportunityCard key={opp.id} opp={opp} highlighted={opp.id === highlightId} busy={busyId === opp.id} onAction={onAction} />
+          ))}
 
       {(!singleStage || activeTab === "proposed" || activeTab === "waiting") && <AddJobForm onAdded={load} />}
     </div>

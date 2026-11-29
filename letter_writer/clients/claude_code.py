@@ -19,6 +19,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -28,8 +29,6 @@ from .model_override import apply_model_override_thinking
 logger = logging.getLogger(__name__)
 
 SEARCH_TOOLS = "WebSearch,WebFetch"
-# Linux caps one argv string at 128 KiB; longer system prompts go through a file.
-_MAX_INLINE_SYSTEM_CHARS = 100_000
 
 
 class ClaudeCodeError(RuntimeError):
@@ -51,16 +50,32 @@ _spend_lock = threading.Lock()
 _spend_usd = 0.0
 
 
+# The job being drafted in this context: jobs run in parallel, so the process total cannot be
+# split per job by a before/after difference. headless.run_vendors_parallel copies the context
+# into each vendor thread, so every vendor of the job adds to the same list.
+_job_spend: ContextVar[Optional[List[float]]] = ContextVar("lw_claude_code_job_spend", default=None)
+
+
 def subscription_spend_usd() -> float:
     """Estimated subscription spend (CLI ``total_cost_usd``) of all calls in this process."""
     with _spend_lock:
         return _spend_usd
 
 
+def job_spend() -> List[float]:
+    """Start counting this job's subscription estimate in the current context; read ``[0]`` at the end."""
+    acc = [0.0]
+    _job_spend.set(acc)
+    return acc
+
+
 def _add_spend(amount: float) -> None:
     global _spend_usd
     with _spend_lock:
         _spend_usd += amount
+        acc = _job_spend.get()
+        if acc is not None:
+            acc[0] += amount
 
 
 def claude_binary() -> Optional[str]:
@@ -93,8 +108,7 @@ def build_argv(
     *,
     binary: str,
     model: str,
-    system_prompt: str,
-    system_prompt_file: Optional[str],
+    system_prompt_file: str,
     schema: Optional[Dict[str, Any]],
     search: bool,
     effort: Optional[str],
@@ -111,11 +125,9 @@ def build_argv(
         "--disable-slash-commands",
         "--no-session-persistence",
         "--max-budget-usd", f"{max_budget_usd:.2f}",
+        # Always a file: Windows caps the whole command line at ~32K chars (WinError 206).
+        "--system-prompt-file", system_prompt_file,
     ]
-    if system_prompt_file:
-        argv += ["--system-prompt-file", system_prompt_file]
-    else:
-        argv += ["--system-prompt", system_prompt]
     if search:
         argv += ["--tools", SEARCH_TOOLS, "--allowedTools", SEARCH_TOOLS]
     else:
@@ -216,14 +228,11 @@ class ClaudeCodeClient(BaseClient):
             raise ClaudeCodeError("The claude CLI is not installed on this machine (set LW_CLAUDE_BIN or install Claude Code).")
 
         with tempfile.TemporaryDirectory(prefix="lw-claude-code-") as cwd:
-            prompt_file = None
-            if len(system_prompt) > _MAX_INLINE_SYSTEM_CHARS:
-                prompt_file = str(Path(cwd, "system_prompt.txt"))
-                Path(prompt_file).write_text(system_prompt, encoding="utf-8")
+            prompt_file = str(Path(cwd, "system_prompt.txt"))
+            Path(prompt_file).write_text(system_prompt, encoding="utf-8")
             argv = build_argv(
                 binary=binary,
                 model=model,
-                system_prompt=system_prompt,
                 system_prompt_file=prompt_file,
                 schema=schema,
                 search=search,

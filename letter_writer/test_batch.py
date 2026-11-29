@@ -1,5 +1,6 @@
 """The opportunity batch end to end: Firestore emulator, fixture LLM clients, no real services."""
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from letter_writer import batch
 from letter_writer import client as client_module
 from letter_writer import firestore_store
 from letter_writer import opportunity_store as ops
+from letter_writer.clients import batch_api
 from letter_writer.tests.fake_llm import FakeClient, fake_get_client_factory, patch_everywhere
 
 USER = "100200300400500600700"
@@ -18,6 +20,12 @@ JOB_TEXT = "FAKE Fixture Engineer at FAKE Fixture Works in FAKE City. You know F
 PROFILE = {
     "cv_revisions": [{"content": "CV: FixtureStack professional, some FixtureLang.", "created_at": "2026-05-01T00:00:00"}],
 }
+
+
+@pytest.fixture(autouse=True)
+def no_cursor_cli(monkeypatch):
+    """Vendor lists must not depend on whether this machine has the Cursor CLI."""
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: None)
 
 
 @pytest.fixture
@@ -78,6 +86,9 @@ def test_run_captured_drafts_with_every_vendor_and_saves_the_session(opportunity
     assert opp["status"] == ops.READY and opp["lease"] is None
     assert opp["vendors_done"] == ["openai", "mistral", "claude_code"]
     assert opp["input_needed_count"] > 0
+    # The questions themselves ride along on the job, so the web can list them without the state.
+    assert len(opp["input_needed"]) == opp["input_needed_count"]
+    assert all(q["vendor"] and q["category"] in ops.FEEDBACK_CATEGORIES and q["user_instructions"] for q in opp["input_needed"])
     assert opp["fit_summary"]["matched"] == ["FixtureStack"]
     assert opp["company"] == "" or opp["company"] == "FAKE Fixture Works"
     assert opp["cost_subscription_estimate_usd"] == 0
@@ -136,7 +147,7 @@ def test_two_rounds_rewrite_twice_and_comment_the_last_version(opportunity_store
     import letter_writer.phased_service as phased
 
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai"])
+    opp_id = _seed(store)
     store._ref(opp_id).update({"rewrite_rounds": 2, "final_feedback": True})
     rechecked = []
     real_check = phased.check_letter
@@ -147,7 +158,7 @@ def test_two_rounds_rewrite_twice_and_comment_the_last_version(opportunity_store
         return real_check(**kwargs)
 
     monkeypatch.setattr(phased, "check_letter", spy)
-    batch.run_captured(store, USER, spending_check=None)  # the job's settings, not the CLI default
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)  # the job's settings, not the CLI default
     assert _roles("openai").count("letter_refine") == 2
     v = store.load_state(opp_id, USER)["vendors"]["openai"]
     # The draft phase comments the draft; then the first rewrite and the last version are commented.
@@ -159,35 +170,35 @@ def test_two_rounds_rewrite_twice_and_comment_the_last_version(opportunity_store
 
 def test_one_round_without_final_comments_is_the_old_behaviour(opportunity_store, fakes):
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai"])
-    batch.run_captured(store, USER, settings=batch.DraftSettings(rewrite_rounds=1, final_feedback=False), spending_check=None)
+    opp_id = _seed(store)
+    batch.run_captured(store, USER, cli_vendors=["openai"], settings=batch.DraftSettings(rewrite_rounds=1, final_feedback=False), spending_check=None)
     v = store.load_state(opp_id, USER)["vendors"]["openai"]
     assert _roles("openai").count("letter_refine") == 1 and v["comments_on"] == "draft_letter"
 
 
 def test_new_settings_redraft_but_keep_the_old_letter_if_that_fails(opportunity_store, fakes):
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai"])
-    batch.run_captured(store, USER, spending_check=None)
+    opp_id = _seed(store)
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)
     old = store.load_state(opp_id, USER)["vendors"]["openai"]
     store.set_status(opp_id, ops.CAPTURED, from_states=[ops.READY], user_id=USER, fields={"rewrite_rounds": 0})
     fakes({"openai": {"letter_draft"}})
-    batch.run_captured(store, USER, spending_check=None)
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)
     opp = store.get(opp_id)
     assert opp["status"] == ops.READY and "openai" in opp["vendors_failed"]
     assert store.load_state(opp_id, USER)["vendors"]["openai"] == old
 
 
-def test_jobs_vendor_choice_wins_and_spending_limit_only_stops_api_vendors(opportunity_store, fakes):
+def test_jobs_own_vendor_list_is_ignored_and_spending_limit_only_stops_api_vendors(opportunity_store, fakes):
     store = opportunity_store
-    opp_id = _seed(store, vendors=["claude_code", "openai"])
+    opp_id = _seed(store, vendors=["gemini"])  # the phone's choice: no longer used
     checked = []
 
     def over_limit(user_id):
         checked.append(user_id)
         return "Daily spending limit of $5.00 reached."
 
-    report = batch.run_captured(store, USER, cli_vendors=["gemini"], spending_check=over_limit)
+    report = batch.run_captured(store, USER, cli_vendors=["claude_code", "openai"], spending_check=over_limit)
     assert checked == [USER]
     # Only the subscription vendor can run under the limit, so the job cannot reach
     # MIN_READY_LETTERS letters and goes to failed (the error bucket), not ready.
@@ -250,8 +261,8 @@ def test_retry_keeps_finished_vendors_and_drafts_only_the_rest(opportunity_store
     # with the single letter it has.
     fakes({v.value: {"letter_plan"} for v in batch.ModelVendor if v.value != "openai"})
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai", "mistral"])
-    batch.run_captured(store, USER, spending_check=None)
+    opp_id = _seed(store)
+    batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)
     first = store.load_state(opp_id, USER)
     assert store.get(opp_id)["vendors_done"] == ["openai"]
     assert store.get(opp_id)["status"] == ops.FAILED
@@ -259,7 +270,7 @@ def test_retry_keeps_finished_vendors_and_drafts_only_the_rest(opportunity_store
     fakes()  # every vendor works again
     FakeClient.calls.clear()
     batch.retry(store, USER, opp_id)
-    report = batch.run_captured(store, USER, spending_check=None)
+    report = batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)
     assert report[0]["vendors_done"] == ["openai", "mistral", "claude_code"] and report[0]["vendors_failed"] == {}
     openai_roles = {c["role"] for c in FakeClient.calls if c["vendor"] == "openai"}
     # Only the missing vendor drafts; openai just links the shared questions across both drafts.
@@ -276,11 +287,11 @@ def test_a_vendor_failing_again_on_retry_keeps_the_ones_that_succeeded(opportuni
     monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
     fakes({"mistral": {"letter_plan"}})
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai", "mistral"])
-    batch.run_captured(store, USER, spending_check=None)
+    opp_id = _seed(store)
+    batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)
     kept = store.load_state(opp_id, USER)["vendors"]["openai"]
     batch.retry(store, USER, opp_id)
-    batch.run_captured(store, USER, spending_check=None)  # mistral still failing
+    batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)  # mistral still failing
     opp = store.get(opp_id)
     assert opp["status"] == ops.READY
     assert set(opp["vendors_done"]) == {"openai", "claude_code", "gemini"} and "mistral" in opp["vendors_failed"]
@@ -290,16 +301,17 @@ def test_a_vendor_failing_again_on_retry_keeps_the_ones_that_succeeded(opportuni
 def test_a_finished_draft_survives_a_new_vendor_list(opportunity_store, fakes, monkeypatch):
     monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai"])
-    batch.run_captured(store, USER, spending_check=None)
+    opp_id = _seed(store)
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)
     kept = store.load_state(opp_id, USER)["vendors"]["openai"]
-    # The same posting sent again asking for another vendor.
-    store.set_status(opp_id, ops.CAPTURED, from_states=[ops.READY], user_id=USER, fields={"vendors_requested": ["mistral"]})
+    # The same posting drafted again with another vendor list.
+    store.set_status(opp_id, ops.CAPTURED, from_states=[ops.READY], user_id=USER)
     FakeClient.calls.clear()
-    batch.run_captured(store, USER, spending_check=None)
+    # The first run's fallbacks were claude_code and mistral; gemini is new.
+    batch.run_captured(store, USER, cli_vendors=["gemini"], spending_check=None)
     state = store.load_state(opp_id, USER)
     assert state["vendors"]["openai"] == kept
-    assert state["vendors"]["mistral"]["final_letter"].startswith("[mistral]")
+    assert state["vendors"]["gemini"]["final_letter"].startswith("[gemini]")
     assert set(store.get(opp_id)["vendors_done"]) == {"openai", "claude_code", "gemini", "mistral"}
     assert "letter_plan" not in {c["role"] for c in FakeClient.calls if c["vendor"] == "openai"}
 
@@ -307,13 +319,13 @@ def test_a_finished_draft_survives_a_new_vendor_list(opportunity_store, fakes, m
 def test_drafts_written_before_a_run_dies_are_kept(opportunity_store, fakes, monkeypatch):
     monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai", "mistral"])
+    opp_id = _seed(store)
 
     def crash(session, states):
         raise RuntimeError("the run died after drafting")
 
     monkeypatch.setattr(batch.headless, "merge_vendor_states", crash)
-    batch.run_captured(store, USER, spending_check=None)
+    batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)
     assert store.get(opp_id)["status"] == ops.FAILED
     saved = store.load_state(opp_id, USER)["vendors"]
     assert set(saved) == {"openai", "mistral", "claude_code"}, "each draft was stored as it finished"
@@ -322,7 +334,7 @@ def test_drafts_written_before_a_run_dies_are_kept(opportunity_store, fakes, mon
     fakes()
     FakeClient.calls.clear()
     batch.retry(store, USER, opp_id)
-    report = batch.run_captured(store, USER, spending_check=None)
+    report = batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)
     assert report[0]["status"] == ops.READY and set(report[0]["vendors_done"]) == {"openai", "mistral", "claude_code"}
     assert not {"letter_plan", "letter_draft", "letter_refine"} & {c["role"] for c in FakeClient.calls}, "nothing drafted twice"
     assert store.load_state(opp_id, USER)["vendors"] == saved
@@ -330,11 +342,11 @@ def test_drafts_written_before_a_run_dies_are_kept(opportunity_store, fakes, mon
 
 def test_new_posting_text_drafts_every_vendor_again(opportunity_store, fakes):
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai"])
-    batch.run_captured(store, USER, spending_check=None)
+    opp_id = _seed(store)
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)
     store.set_status(opp_id, ops.CAPTURED, from_states=[ops.READY], user_id=USER, fields={"capture": {"text": JOB_TEXT + " Now also FixtureOps.", "via": "share_text"}})
     FakeClient.calls.clear()
-    batch.run_captured(store, USER, spending_check=None)
+    batch.run_captured(store, USER, cli_vendors=["openai"], spending_check=None)
     assert "openai" in {c["vendor"] for c in FakeClient.calls}
     assert len(fakes.research_calls) == 2
 
@@ -342,7 +354,7 @@ def test_new_posting_text_drafts_every_vendor_again(opportunity_store, fakes):
 def test_progress_shows_each_step_and_finished_vendor_then_clears(opportunity_store, fakes, monkeypatch):
     monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
     store = opportunity_store
-    opp_id = _seed(store, vendors=["openai", "mistral"])
+    opp_id = _seed(store)
     seen = []
     real = store.report_progress
 
@@ -352,12 +364,65 @@ def test_progress_shows_each_step_and_finished_vendor_then_clears(opportunity_st
         return written
 
     monkeypatch.setattr(store, "report_progress", spy)
-    batch.run_captured(store, USER, spending_check=None)
+    batch.run_captured(store, USER, cli_vendors=["openai", "mistral"], spending_check=None)
     assert [p["step"] for p in seen[:3]] == ["reading", "research", "drafting"]
     assert seen[2]["done"] == [] and seen[-1]["done"] == ["claude_code", "mistral", "openai"]
     assert all(p["written"] and p["total"] == 2 for p in seen)
     assert store.get(opp_id).get("progress") is None, "cleared when the job is ready"
     assert real(opp_id, "another-batch", {"step": "drafting"}) is False, "only under the lease"
+
+
+def _batches_out(monkeypatch, waiting):
+    """Fixture clients whose vendors in ``waiting`` answer the draft call with a batch still out."""
+    real = fake_get_client_factory()
+
+    def get_client(vendor, *, user_data=None):
+        client = real(vendor, user_data=user_data)
+        if client.vendor in waiting:
+            answer = client.call
+
+            def call(model_role, *args, **kwargs):
+                if getattr(model_role, "value", model_role) == "letter_draft":
+                    raise batch_api.BatchPending(f"{client.vendor} batch still out")
+                return answer(model_role, *args, **kwargs)
+
+            client.call = call
+        return client
+
+    patch_everywhere(monkeypatch, client_module.get_client, get_client)
+
+
+def test_batch_letters_make_a_job_wait_then_half_ready_then_ready(opportunity_store, fakes, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
+    monkeypatch.setattr(batch_api, "LOG_DIR", tmp_path)
+    store = opportunity_store
+    vendors = ["claude_code", "mistral", "deepseek", "gemini", "openai"]
+    opp_id = _seed(store)
+
+    # Both batch letters out, three letters back: the job waits in drafting without a lease.
+    _batches_out(monkeypatch, {"gemini", "openai"})
+    report = batch.run_captured(store, USER, cli_vendors=vendors, spending_check=None)
+    assert report == [{"id": opp_id, "status": ops.DRAFTING, "vendors_done": ["claude_code", "mistral", "deepseek"], "vendors_failed": {}, "vendors_pending": ["gemini", "openai"]}]
+    opp = store.get(opp_id)
+    assert opp["lease"] is None and opp["progress"]["step"] == "batch"
+
+    # Next wake: Gemini's batch answered, OpenAI's not yet: four letters, half ready.
+    _batches_out(monkeypatch, {"openai"})
+    batch.collect_batches(store, USER, "wake-2", cli_vendors=vendors)
+    opp = store.get(opp_id)
+    assert opp["status"] == ops.READY and opp["vendors_pending"] == ["openai"] and opp["progress"] is None
+    assert set(opp["vendors_done"]) == {"claude_code", "mistral", "deepseek", "gemini"}
+    batch.main(["status"], store=store)
+    assert "half ready 1" in capsys.readouterr().out
+
+    # The wake after: OpenAI's letter too, nothing pending, the finished vendors not drafted again.
+    fakes()
+    FakeClient.calls.clear()
+    batch.collect_batches(store, USER, "wake-3", cli_vendors=vendors)
+    opp = store.get(opp_id)
+    assert opp["status"] == ops.READY and opp["vendors_pending"] == [] and len(opp["vendors_done"]) == 5
+    assert {c["vendor"] for c in FakeClient.calls if c["role"] == "letter_plan"} == {"openai"}
+    assert batch.collect_batches(store, USER, "wake-4", cli_vendors=vendors) == []
 
 
 def test_missing_cv_fails_the_job_with_a_reason(opportunity_store, fakes):
@@ -397,23 +462,27 @@ def test_seed_command(opportunity_store, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("LW_USER_ID", USER)
     text = tmp_path / "job.txt"
     text.write_text(JOB_TEXT, encoding="utf-8")
-    batch.main(["seed", "--url", JOB_URL, "--text-file", str(text), "--vendors", "claude_code,openai"], store=opportunity_store)
+    batch.main(["seed", "--url", JOB_URL, "--text-file", str(text)], store=opportunity_store)
     out = json.loads(capsys.readouterr().out)
-    opp = opportunity_store.get(out["id"])
-    assert opp["status"] == ops.CAPTURED and opp["vendors_requested"] == ["claude_code", "openai"]
+    assert opportunity_store.get(out["id"])["status"] == ops.CAPTURED
 
 
 def test_requested_vendors_and_fit_summary(monkeypatch):
-    assert batch.requested_vendors({"vendors_requested": ["openai", "bogus", "openai"]}, ["gemini"]) == ["openai"]
-    assert batch.requested_vendors({}, ["Gemini", "claude_code"]) == ["gemini", "claude_code"]
-    # No list from the job or the command line: three vendors, Claude Code first when installed.
-    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
-    assert batch.requested_vendors({}, None) == ["claude_code", "openai", "gemini"]
-    # No CLI on this host: the API vendors fill the three slots, Anthropic gets no special place.
-    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: None)
-    assert batch.requested_vendors({}, None) == ["openai", "gemini", "mistral"]
+    # The job's own list (the phone's) is ignored; --vendors overrides the rule.
+    assert batch.requested_vendors({"vendors_requested": ["openai"]}, ["gemini", "bogus", "gemini"]) == ["gemini"]
     # Anthropic is one vendor: in the batch it is Claude Code, never the API.
-    assert batch.requested_vendors({"vendors_requested": ["anthropic", "openai", "claude_code"]}, None) == ["claude_code", "openai"]
+    assert batch.requested_vendors({}, ["anthropic", "openai", "claude_code"]) == ["claude_code", "openai"]
+    # The rule: the installed subscription vendors, Mistral, and the job's pair from the pool.
+    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: "/usr/bin/cursor-agent")
+    picked = batch.requested_vendors({"id": "job-1", "vendors_requested": ["openai"]}, None)
+    assert picked[:3] == ["claude_code", "cursor", "mistral"] and tuple(picked[3:]) in batch.PAIRS
+    assert batch.requested_vendors({"id": "job-1"}, None) == picked, "the same pair on every wake"
+    # The pairs take turns across jobs.
+    pairs = [tuple(batch.default_vendors(f"job-{i}")[3:]) for i in range(60)]
+    assert {p: pairs.count(p) > 10 for p in batch.PAIRS} == {p: True for p in batch.PAIRS}
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: None)
+    assert batch.requested_vendors({"id": "job-1"}, None) == ["claude_code", "mistral", *picked[3:]]
     summary = batch.fit_summary(
         {
             "competences": {
@@ -428,13 +497,16 @@ def test_requested_vendors_and_fit_summary(monkeypatch):
 
 
 def test_fallback_vendors_order(monkeypatch):
-    # Claude Code first when its CLI is installed, then the API defaults, then the rest;
-    # anthropic is never listed (the batch runs it as claude_code) and tried vendors are skipped.
+    # The installed subscription vendors, Mistral, the pair pool, then the rest; anthropic is
+    # never listed (the batch runs it as claude_code), nor grok while Cursor runs it, and tried
+    # vendors are skipped.
     monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
-    assert batch.fallback_vendors([]) == ["claude_code", "openai", "gemini", "mistral", "grok", "deepseek", "local"]
-    assert batch.fallback_vendors(["openai", "claude_code", "anthropic"]) == ["gemini", "mistral", "grok", "deepseek", "local"]
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: "/usr/bin/cursor-agent")
+    assert batch.fallback_vendors([]) == ["claude_code", "cursor", "mistral", "gemini", "openai", "deepseek", "local"]
+    assert batch.fallback_vendors(["openai", "claude_code", "anthropic"]) == ["cursor", "mistral", "gemini", "deepseek", "local"]
     monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: None)
-    assert batch.fallback_vendors([]) == ["openai", "gemini", "mistral", "grok", "deepseek", "local"]
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: None)
+    assert batch.fallback_vendors([]) == ["mistral", "gemini", "openai", "deepseek", "grok", "local"]
     assert batch.fallback_vendors(["openai", "gemini", "mistral", "grok", "deepseek", "local"]) == []
 
 
@@ -755,3 +827,43 @@ def test_daemon_once_command(opportunity_store, fakes, capsys, monkeypatch):
     out = json.loads(capsys.readouterr().out)
     assert out["cap"]["daily_cap"] == 1 and len(out["drafted"]) == 1
     assert out["drafted"][0]["status"] == ops.READY
+
+
+# --- parallel jobs ---------------------------------------------------------------------------
+
+
+def test_jobs_are_drafted_in_parallel(opportunity_store, fakes, monkeypatch):
+    store = opportunity_store
+    ids = [_seed(store, url=f"https://example.com/jobs/p{i}", text=f"{JOB_TEXT} p{i}") for i in range(2)]
+    both_in = threading.Barrier(2, timeout=10)  # breaks (and fails the run) if the jobs ran one after the other
+
+    def drafting(store_, opp, owner, user_id, **kwargs):
+        both_in.wait()
+        return {"id": opp["id"], "status": ops.READY}
+
+    monkeypatch.setattr(batch, "_draft_claimed", drafting)
+    report = batch.run_captured(store, USER, max_jobs=2, parallel_jobs=2, spending_check=None)
+    assert sorted(r["id"] for r in report) == sorted(ids)
+
+
+def test_each_parallel_job_counts_only_its_own_subscription_spend():
+    from letter_writer import headless
+    from letter_writer.clients import claude_code
+
+    def one_job(_):
+        spent = claude_code.job_spend()
+        # Two vendor threads of this job spend 0.5 each, while the other job does the same.
+        headless.run_vendors_parallel({}, ["a", "b"], lambda vendor, sess: claude_code._add_spend(0.5), "k")
+        return spent[0]
+
+    assert batch._in_parallel([1, 2], one_job, 2) == [1.0, 1.0]
+
+
+def test_one_vendor_drafts_for_at_most_vendor_parallel_jobs_jobs_at_once():
+    slot = batch._vendor_slot("fixture-vendor")
+    assert slot is batch._vendor_slot("fixture-vendor")
+    for _ in range(batch.VENDOR_PARALLEL_JOBS):
+        assert slot.acquire(blocking=False)
+    assert not slot.acquire(blocking=False)
+    for _ in range(batch.VENDOR_PARALLEL_JOBS):
+        slot.release()

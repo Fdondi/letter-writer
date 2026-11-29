@@ -43,6 +43,19 @@ private val STAGE_LABELS = mapOf(
     "offer" to "offer",
 )
 
+/**
+ * The readable reason in a desktop vendor error: its first line, without the Python exception class
+ * and without the repr/JSON dump that often follows ("…after 2 attempts: [ThinkChunk(…").
+ * Same rules as `errorReason` in the web app's OpportunitiesPage.jsx.
+ */
+fun errorReason(raw: String): String {
+    var s = raw.trim().lineSequence().firstOrNull().orEmpty().trim()
+    s = s.replaceFirst(Regex("""^[A-Za-z_][\w.]*(Error|Exception):\s*"""), "")
+    val dump = Regex("""\s[\[{]""").find(s)?.range?.first ?: -1
+    if (dump > 0) s = s.substring(0, dump).trimEnd(' ', ':', ';', ',', '-')
+    return if (s.length > 160) s.take(157) + "…" else s
+}
+
 /** One `opportunities/{id}` document as JSON (Firestore timestamps already ISO strings). */
 data class Opportunity(val id: String, val data: JsonObject) {
     private fun text(key: String): String = data[key].asStringOrNull()?.trim().orEmpty()
@@ -73,6 +86,9 @@ data class Opportunity(val id: String, val data: JsonObject) {
 
     val vendorsRequested: List<String> get() = strings("vendors_requested")
     val vendorsDone: List<String> get() = strings("vendors_done")
+
+    /** Vendors whose letter is still out at their batch API: a ready job with any is half ready. */
+    val vendorsPending: List<String> get() = strings("vendors_pending")
 
     /** Vendor to its error text. */
     val vendorsFailed: Map<String, String>
@@ -140,6 +156,7 @@ data class Opportunity(val id: String, val data: JsonObject) {
                 "reading" -> "Reading the posting"
                 "research" -> "Researching the company"
                 "drafting" -> if (total > 0) "Drafting · $done of $total vendors done" else "Drafting"
+                "batch" -> "$done letters done, waiting for vendors' batches (up to a day)"
                 else -> ""
             }
         }

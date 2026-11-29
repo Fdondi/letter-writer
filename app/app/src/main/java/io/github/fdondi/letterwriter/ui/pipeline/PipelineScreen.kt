@@ -43,6 +43,7 @@ import io.github.fdondi.letterwriter.data.Guidance
 import io.github.fdondi.letterwriter.data.JobPageFetcher
 import io.github.fdondi.letterwriter.data.Opportunity
 import io.github.fdondi.letterwriter.data.OpportunityStatus
+import io.github.fdondi.letterwriter.data.errorReason
 import io.github.fdondi.letterwriter.pipeline.PipelineSession
 import io.github.fdondi.letterwriter.pipeline.VendorFlowEngine
 import io.github.fdondi.letterwriter.ui.common.BusyRow
@@ -70,13 +71,21 @@ enum class JobStage(val title: String, val statuses: Set<OpportunityStatus>, val
     QUEUED("Queued", setOf(OpportunityStatus.CAPTURED)),
     RATED("Rated", setOf(OpportunityStatus.RATED)),
     RUNNING("Running", setOf(OpportunityStatus.DRAFTING)),
+    // Ready while a letter is still out at a vendor's batch API; the desktop adds it when it comes.
+    HALF_READY("Half ready", setOf(OpportunityStatus.READY)),
     READY("Ready", setOf(OpportunityStatus.READY)),
     FAILED("Failed", setOf(OpportunityStatus.FAILED)),
     ARCHIVE("Done", setOf(OpportunityStatus.DONE, OpportunityStatus.APPLIED, OpportunityStatus.SKIPPED, OpportunityStatus.ARCHIVED, OpportunityStatus.UNKNOWN), quiet = true),
     ;
 
+    operator fun contains(job: Opportunity): Boolean = job.status in statuses && when (this) {
+        HALF_READY -> job.vendorsPending.isNotEmpty()
+        READY -> job.vendorsPending.isEmpty()
+        else -> true
+    }
+
     companion object {
-        fun of(status: OpportunityStatus): JobStage = entries.firstOrNull { status in it.statuses } ?: ARCHIVE
+        fun of(job: Opportunity): JobStage = entries.firstOrNull { job in it } ?: ARCHIVE
     }
 }
 
@@ -188,7 +197,7 @@ fun PipelineScreen(
                 TextButton(onClick = { retry++ }) { Text("Try again") }
             }
             is JobsLoad.Loaded -> {
-                val jobs = l.jobs.filter { it.status in stage.statuses }
+                val jobs = l.jobs.filter { it in stage }
                 if (jobs.isEmpty()) Text(emptyText(stage), style = MaterialTheme.typography.bodyMedium)
                 for (job in jobs) {
                     key(job.id) {
@@ -325,6 +334,7 @@ private fun emptyText(stage: JobStage): String = when (stage) {
     JobStage.QUEUED -> "Nothing waits for the desktop."
     JobStage.RATED -> "No rated jobs. The desktop rates new postings on its next run."
     JobStage.RUNNING -> "The desktop is not drafting anything right now."
+    JobStage.HALF_READY -> "No job is waiting for a letter from a vendor's batch."
     JobStage.READY -> "No drafts are ready yet."
     JobStage.FAILED -> "Nothing failed."
     JobStage.ARCHIVE -> "No finished, skipped or archived jobs."
@@ -385,13 +395,16 @@ private fun JobCard(
             OpportunityStatus.RATED -> job.fitScoreEffective?.let {
                 Text("Fit: ${"★".repeat(it.toInt().coerceIn(1, 5))} ${String.format("%.1f", it)}", style = MaterialTheme.typography.bodyMedium)
             }
-            OpportunityStatus.FAILED -> WarningList(
-                job.vendorsFailed.map { (v, e) -> "${PipelineSession.label(v)}: $e" }
-                    .ifEmpty { listOf("The desktop could not draft this job.") },
-            )
+            OpportunityStatus.FAILED ->
+                if (job.vendorsFailed.isEmpty()) WarningList(listOf("The desktop could not draft this job."))
+                else VendorErrors(job.vendorsFailed)
             OpportunityStatus.SKIPPED -> if (job.skipReason.isNotEmpty()) Text("Reason: ${job.skipReason}", style = MaterialTheme.typography.bodySmall)
             OpportunityStatus.ARCHIVED -> if (job.skipReason.isNotEmpty()) Text("Reason: ${job.skipReason}", style = MaterialTheme.typography.bodySmall)
             else -> Unit
+        }
+        // Settled jobs keep their vendor errors (ready/done/applied show them with their drafts).
+        if (job.status in setOf(OpportunityStatus.SKIPPED, OpportunityStatus.ARCHIVED) && job.vendorsFailed.isNotEmpty()) {
+            VendorErrors(job.vendorsFailed)
         }
         if (job.vendorsRequested.isNotEmpty() && job.status in setOf(OpportunityStatus.CAPTURED, OpportunityStatus.DRAFTING)) {
             Text("Vendors: ${job.vendorsRequested.joinToString(", ") { PipelineSession.label(it) }}", style = MaterialTheme.typography.bodySmall)
@@ -481,8 +494,36 @@ private fun ReadyDetails(job: Opportunity) {
         job.costSubscriptionUsd?.let { "subscription ≈ ${formatDollars(it)}" },
     )
     if (costs.isNotEmpty()) Text("Cost: ${costs.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-    if (job.vendorsFailed.isNotEmpty()) {
-        WarningList(job.vendorsFailed.map { (v, e) -> "${PipelineSession.label(v)} failed: $e" })
+    if (job.vendorsFailed.isNotEmpty()) VendorErrors(job.vendorsFailed)
+}
+
+/** Each failed vendor with the reason in plain sight; "Details" opens the whole error when it says more. */
+@Composable
+private fun VendorErrors(failed: Map<String, String>) {
+    var details by remember { mutableStateOf<Pair<String, String>?>(null) }
+    SectionCard("Vendor errors") {
+        failed.forEach { (vendor, error) ->
+            val reason = errorReason(error)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${PipelineSession.label(vendor)} failed: $reason",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                if (reason != error.trim()) {
+                    TextButton(onClick = { details = PipelineSession.label(vendor) to error.trim() }) { Text("Details") }
+                }
+            }
+        }
+    }
+    details?.let { (vendor, error) ->
+        AlertDialog(
+            onDismissRequest = { details = null },
+            title = { Text("$vendor failed") },
+            text = { Text(error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { details = null }) { Text("Close") } },
+        )
     }
 }
 
@@ -493,7 +534,9 @@ private fun statusLine(job: Opportunity): String {
         OpportunityStatus.CAPTURED -> "Waiting for the desktop's next run"
         OpportunityStatus.RATED -> "Rated by the desktop, waiting for a drafting slot"
         OpportunityStatus.DRAFTING -> listOf("Running on the desktop", job.progressLine).filter { it.isNotEmpty() }.joinToString(" · ")
-        OpportunityStatus.READY -> "Drafts ready"
+        OpportunityStatus.READY ->
+            if (job.vendorsPending.isEmpty()) "Drafts ready"
+            else "Drafts ready · " + job.vendorsPending.joinToString { PipelineSession.label(it) } + " letter coming"
         OpportunityStatus.FAILED -> "Drafting failed"
         OpportunityStatus.DONE -> if (job.noLetter) "No letter needed" else "Letter saved"
         OpportunityStatus.APPLIED -> "Applied"

@@ -196,7 +196,7 @@ class AssemblyScreenTest {
             compose.waitForIdle()
             compose.onNodeWithText("4 paragraph(s) · no comments").assertIsDisplayed()
             compose.onNodeWithText("3 paragraph(s) · no comments").assertIsNotDisplayed()
-            assertTabSelected("Anthropic (Claude Code)")
+            assertTabSelected("Anthropic [Code]")
 
             // The info tab has sub-tabs for the parts of the job.
             compose.onNodeWithText("Info").performClick()

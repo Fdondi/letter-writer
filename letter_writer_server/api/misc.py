@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from pathlib import Path
 
 from letter_writer_server.core.session import Session, get_session
-from letter_writer.client import get_client, get_extraction_client, ModelVendor
+from letter_writer.client import get_client, get_extraction_client, harness_for, ModelVendor
 from letter_writer.generation import (
     get_style_instructions,
 )
@@ -275,10 +275,16 @@ def list_vendors(session: Session = Depends(get_session)):
     from letter_writer.local_pricing import is_local_energy_pricing_configured
 
     from letter_writer.clients.claude_code import claude_binary
+    from letter_writer.clients.cursor import cursor_binary
 
-    # claude_code needs the CLI on this machine (the batch host, not the backend container).
-    vendors = [v.value for v in ModelVendor if v != ModelVendor.CLAUDE_CODE or claude_binary()]
-    active_vendors = {v for v in vendors if v != ModelVendor.CLAUDE_CODE.value}
+    # claude_code and cursor need their CLI on this machine (the batch host, not the backend container).
+    installed = {ModelVendor.CLAUDE_CODE: claude_binary, ModelVendor.CURSOR: cursor_binary}
+    vendors = [v.value for v in ModelVendor if v not in installed or installed[v]()]
+    # A model we have through a harness is never used through its API: when the harness CLI is
+    # installed (Grok → Cursor, Anthropic → Claude Code), the API vendor is not listed at all.
+    api_via_harness = {v.value for v in ModelVendor if harness_for(v) is not None}
+    vendors = [v for v in vendors if v not in api_via_harness]
+    active_vendors = {v for v in vendors if v not in (ModelVendor.CLAUDE_CODE.value, ModelVendor.CURSOR.value)}
 
     session_selected = session.get("metadata", {}).get("common", {}).get("selected_vendors")
     if session_selected:

@@ -177,3 +177,35 @@ export function extractAssemblyLettersFromVendors(vendors) {
   });
   return letters;
 }
+
+/**
+ * The open questions the drafts ask the user: feedback items in INPUT_NEEDED across vendors,
+ * each tagged with vendor and category. Shown on the letter assembly page, where the desktop's
+ * drafts (and their feedback) are loaded; the quote/matched_text anchor a question to a line.
+ * @returns {{ id: string, vendor: string, category: string, observation: string, user_instructions: string, quote: string, matched_text: string }[]}
+ */
+export function extractInputNeededQuestions(vendors) {
+  const out = [];
+  if (!vendors || typeof vendors !== "object") return out;
+  for (const [vendor, vdata] of Object.entries(vendors)) {
+    const feedback = vdata?.feedback;
+    if (!feedback || typeof feedback !== "object") continue;
+    for (const [category, items] of Object.entries(feedback)) {
+      if (!Array.isArray(items)) continue;
+      for (const it of items) {
+        if (!it || typeof it !== "object") continue;
+        if (String(it.status || "").toUpperCase() !== "INPUT_NEEDED") continue;
+        out.push({
+          id: String(it.id || `${vendor}-${category}-${out.length}`),
+          vendor,
+          category,
+          observation: String(it.observation || ""),
+          user_instructions: String(it.user_instructions || ""),
+          quote: String(it.quote || ""),
+          matched_text: String(it.matched_text || ""),
+        });
+      }
+    }
+  }
+  return out;
+}

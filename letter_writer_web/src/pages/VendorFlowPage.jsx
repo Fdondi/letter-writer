@@ -536,6 +536,7 @@ export default function VendorFlowPage() {
               savingFinal={session.savingFinal}
               vendorFeedback={session.vendorFeedback}
               setVendorFeedback={session.setVendorFeedback}
+              inputQuestions={session.inputQuestions}
               refineSamples={{}}
               selectedKeyTerm={session.competenceHighlightTerm}
               onTermClick={session.handleCompetenceTermClick}

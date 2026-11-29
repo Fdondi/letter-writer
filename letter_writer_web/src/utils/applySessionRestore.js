@@ -4,6 +4,7 @@ import {
   inferVendorStageFromVendors,
   extractLettersFromVendors,
   extractAssemblyLettersFromVendors,
+  extractInputNeededQuestions,
 } from "./sessionRehydrate";
 import { normalizeAgenticThreads } from "./agenticThreads";
 
@@ -15,7 +16,7 @@ import { normalizeAgenticThreads } from "./agenticThreads";
  */
 export function applyRestoredSessionState(sessionState, setters, { sessionId = null, forceAssembly = false } = {}) {
   if (!sessionState || typeof sessionState !== "object") {
-    return { restored: false, vendor: null, agentic: null, paragraph: null, vendorNames: [] };
+    return { restored: false, vendor: null, agentic: null, paragraph: null, vendorNames: [], inputQuestions: [] };
   }
 
   let restored = false;
@@ -73,6 +74,8 @@ export function applyRestoredSessionState(sessionState, setters, { sessionId = n
   const vendors = sessionState.vendors;
   const vendorNames =
     vendors && typeof vendors === "object" ? Object.keys(vendors) : [];
+  // Open questions the drafts ask the user (INPUT_NEEDED feedback): shown on the assembly page.
+  const inputQuestions = extractInputNeededQuestions(vendors);
   // The server keeps the report per vendor; the side panel and later phases read the session-level copy.
   if (vendorNames.length) {
     const report = Object.values(vendors).find((v) => v?.company_report)?.company_report;
@@ -123,5 +126,5 @@ export function applyRestoredSessionState(sessionState, setters, { sessionId = n
     restored = true;
   }
 
-  return { restored, vendor, agentic, paragraph, vendorNames };
+  return { restored, vendor, agentic, paragraph, vendorNames, inputQuestions };
 }

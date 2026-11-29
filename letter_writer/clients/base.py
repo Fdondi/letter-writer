@@ -51,6 +51,8 @@ class ModelVendor(Enum):
     LOCAL = "local"
     # Claude Code CLI on the host subscription; only the opportunity batch runs it.
     CLAUDE_CODE = "claude_code"
+    # Cursor agent CLI (Grok) on the host's Cursor subscription; only the opportunity batch runs it.
+    CURSOR = "cursor"
 
 
 VALID_VENDOR_KEYS = frozenset(v.value for v in ModelVendor)

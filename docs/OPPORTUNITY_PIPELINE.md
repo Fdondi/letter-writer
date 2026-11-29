@@ -3,7 +3,7 @@
 Design and reasons: `OPPORTUNITY_PIPELINE_PLAN.md`. This page is how to set it up and use it.
 
 ```
-phone / extension / web ──send──▶ captured ──timer: daemon --once──▶ rated ──best under the 24h cap──▶ drafting ──▶ ready ──open/save──▶ done
+phone / extension / web ──send──▶ captured ──timer: daemon --once──▶ rated ──best under the 24h cap──▶ drafting ──▶ half ready ──▶ ready ──open/save──▶ done
         (bare link: downloaded, else Firefox captures) │                        └──▶ failed (retry)
                                                          └── older than 3 days ──▶ archived (re-enable from the web)
 ```
@@ -14,6 +14,16 @@ the weighted competence match the intake shows; the user's `fit_score_user` over
 draft the best rated jobs up to the rolling 24h cap (`LW_DAILY_CAP`, default 5). `run-captured`
 is the manual override (drafts captured jobs now, ignoring the rating and the cap).
 
+Vendors per job (`batch.default_vendors`): Claude Code and Grok through Cursor (subscriptions,
+when `claude` / `cursor-agent` is installed), Mistral, and two of Gemini, OpenAI and DeepSeek,
+taking turns by job id. Gemini and OpenAI send their draft and rewrite to their batch APIs
+(`letter_writer/clients/batch_api.py`, half price, answer within 24 h; the comments stay realtime).
+Each wake replays their run from a call log in `temp/opportunities/replay/` and collects the
+answers (`collect_batches`). A job is **half ready** (status `ready`, `vendors_pending` not empty)
+from 4 letters while one is still out, and waits in `drafting` below that; a batch with no answer
+after 24 h fails that vendor. Every batch's submitted / started / completed times are on the job
+as `batch_jobs`, for stats.
+
 ## Pieces
 
 | Piece | Where |
@@ -23,6 +33,8 @@ is the manual override (drafts captured jobs now, ignoring the rating and the ca
 | Batch CLI | `python -m letter_writer.batch daemon [--once] / run-captured / status / retry / seed / users` |
 | Headless sessions | `letter_writer/headless.py` (phased pipeline without a request, one thread per vendor) |
 | Claude Code vendor | `letter_writer/clients/claude_code.py` + `claude_code.json` (`claude -p`, no tools, subscription) |
+| Cursor (Grok) vendor | `letter_writer/clients/cursor.py` + `cursor.json` (`cursor-agent -p`, no `--force`, subscription; check model ids with `cursor-agent --list-models`) |
+| Batch APIs | `letter_writer/clients/batch_api.py` (OpenAI and Gemini letters, call log and replay, 24 h deadline) |
 | Web API | `/api/opportunities/…`; `/api/job-capture/pending/`; ingest attaches captures to approved jobs and queues pages (`queue: true`) |
 | Web UI | **Jobs** button / `/opportunities` (desktop); **Ready → Craft letter** jumps to assembling the final letter from the batch's drafts |
 | Extension | `extensions/job-capture/` queues the sent page like the phone app (Options, default on) and auto-captures an approved job's page when you open it |
@@ -37,7 +49,7 @@ happens when you already applied, troubleshooting) is in the README, section **O
 
 Batch commands: `daemon [--once] [--interval-hours H] [--daily-cap N] [--archive-days D] [--vendors a,b] [--rewrite-rounds 0|1|2] [--[no-]final-feedback] [--dry-run]`
 (the scheduled path; the env vars `LW_WAKE_INTERVAL_HOURS` / `LW_DAILY_CAP` / `LW_ARCHIVE_DAYS` set
-the same defaults), `run-captured [--max-jobs N] [--vendors a,b] [--rewrite-rounds 0|1|2] [--[no-]final-feedback] [--detach] [--dry-run]` (manual override), `status`, `retry <id>`,
+the same defaults), `run-captured [--max-jobs N] [--parallel-jobs N] [--vendors a,b] [--rewrite-rounds 0|1|2] [--[no-]final-feedback] [--detach] [--dry-run]` (manual override; jobs run 4 at a time by default, `daemon` takes `--parallel-jobs` too, and one vendor drafts for at most 3 jobs at once), `status`, `retry <id>`,
 `seed --url … [--text-file …]`, `users`.
 
 Approving can carry an `incipit` and/or `outline` (`POST /api/opportunities/{id}/approve/ {incipit?, outline?}`;

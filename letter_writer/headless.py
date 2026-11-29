@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import threading
+import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -137,8 +138,12 @@ def run_vendors_parallel(
             except Exception:
                 logger.warning("progress report after %s failed", vendor, exc_info=True)
 
+    # Each vendor runs in a copy of the caller's context: the job's context variables (e.g. its
+    # Claude Code spend counter) reach the vendor threads, as with plain function calls.
     with ThreadPoolExecutor(max_workers=max_workers or max(1, len(vendors))) as pool:
-        list(pool.map(one, list(vendors)))
+        futures = [pool.submit(contextvars.copy_context().run, one, v) for v in vendors]
+        for f in futures:
+            f.result()
     return merged, errors
 
 

@@ -5,6 +5,7 @@ import io.github.fdondi.letterwriter.core.asDoubleOrNull
 import io.github.fdondi.letterwriter.core.asObjectOrNull
 import io.github.fdondi.letterwriter.core.asStringOrNull
 import io.github.fdondi.letterwriter.data.Opportunity
+import io.github.fdondi.letterwriter.data.errorReason
 import io.github.fdondi.letterwriter.decision.StoredFieldNames
 import io.github.fdondi.letterwriter.llm.ModelVendor
 import kotlinx.serialization.json.JsonArray
@@ -23,12 +24,14 @@ object PipelineSession {
     /** Desktop vendors the phone has no client for. Their drafts are shown; rewrites use a stand-in vendor. */
     val DESKTOP_ONLY_VENDORS = mapOf(
         // Anthropic as the desktop runs it; on the phone the same vendor is the Anthropic API.
-        "claude_code" to "Anthropic (Claude Code)",
+        "claude_code" to "Anthropic [Code]",
+        // Grok as the desktop runs it, through Cursor; on the phone the same vendor is the xAI API.
+        "cursor" to "Grok [Cursor]",
         "local" to "Local model",
     )
 
     /** Which phone vendor rewrites a desktop-only vendor's draft, before the user's other vendors. */
-    val STAND_INS = mapOf("claude_code" to listOf(ModelVendor.ANTHROPIC))
+    val STAND_INS = mapOf("claude_code" to listOf(ModelVendor.ANTHROPIC), "cursor" to listOf(ModelVendor.GROK))
 
     /** Report key in [JobIntake.companyReports] for the desktop's research. */
     const val DESKTOP_REPORT = "desktop"
@@ -69,7 +72,7 @@ object PipelineSession {
         val topDocs = (s["selected_top_docs"].asArrayOrNull()?.takeIf { it.isNotEmpty() }
             ?: order.firstNotNullOfOrNull { v -> stored[v].asObjectOrNull()?.get("top_docs").asArrayOrNull()?.takeIf { it.isNotEmpty() } })
             .orEmpty().mapNotNull { it.asObjectOrNull() }
-        val failures = opportunity.vendorsFailed.map { (v, err) -> "${label(v)} could not draft on the desktop: $err" }
+        val failures = opportunity.vendorsFailed.map { (v, err) -> "${label(v)} could not draft on the desktop: ${errorReason(err)}" }
 
         val intake = JobIntake(
             jobText = s["job_text"].asStringOrNull()?.takeIf { it.isNotBlank() } ?: opportunity.captureText,

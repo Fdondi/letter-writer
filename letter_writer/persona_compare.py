@@ -108,7 +108,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"{job_id}: skipped, letters missing for {missing or 'all but one vendor'}", file=sys.stderr)
             continue
         personas = reader_personas(meta, keys)
-        job = {
+        job: Dict[str, Any] = {
             "id": job_id,
             "title": meta.get("job_title") or "",
             "company": meta.get("company_name") or "",

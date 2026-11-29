@@ -7,6 +7,7 @@ from typing import Any, List
 from langsmith import traceable
 
 from . import prompts
+from .clients import batch_api
 from .clients.base import BaseClient, ModelRole
 from .feedback_checks import (
     FEEDBACK_CONTEXT_MATERIAL_SOURCES_FROZEN,
@@ -143,12 +144,13 @@ def rewrite_letter(
     context = "".join(context_parts)
     user_prompt = prompts.load("rewrite/user.txt")
     (trace_dir / "rewrite_prompt.txt").write_text(context + "\n\n" + user_prompt, encoding="utf-8")
-    revised_letter = client.call(
-        model_role if model_role is not None else ModelRole.LETTER_REFINE,
-        system,
-        [user_prompt],
-        system_cache_prefix=context,
-    )
+    with batch_api.letter_call():
+        revised_letter = client.call(
+            model_role if model_role is not None else ModelRole.LETTER_REFINE,
+            system,
+            [user_prompt],
+            system_cache_prefix=context,
+        )
     if "NO REVISIONS" in revised_letter:
         logger.info("No revisions needed, returning original letter.")
         return original_letter

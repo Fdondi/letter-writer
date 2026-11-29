@@ -89,9 +89,9 @@ def summary(results: Dict[str, Dict[str, Dict[str, Any]]], sizes: Sequence[int])
     panel = results.get("panel") or {}
     if panel:
         lines += ["", "Panel by reader (mean of its replies):", "", _row(["reader", *letters]), _row(["---"] * (len(letters) + 1))]
-        recs = list(panel.values())
-        for i, reader in enumerate(recs[0]["readers"]):
-            lines.append(_row([reader["label"], *(f"{rec['readers'][i]['mean']:.2f}" for rec in recs)]))
+        panel_records = list(panel.values())
+        for i, reader in enumerate(panel_records[0]["readers"]):
+            lines.append(_row([reader["label"], *(f"{rec['readers'][i]['mean']:.2f}" for rec in panel_records)]))
     return "\n".join(lines) + "\n"
 
 

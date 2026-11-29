@@ -112,10 +112,10 @@ fun HomeScreen(
             }
             is JobsLoad.Loaded -> {
                 for (stage in JobStage.entries) {
-                    val n = l.jobs.count { it.status in stage.statuses }
+                    val n = l.jobs.count { it in stage }
                     StageRow(stage, n, onClick = { onStage(stage) })
                 }
-                val open = l.jobs.filter { it.id in inProgress && !JobStage.of(it.status).quiet }
+                val open = l.jobs.filter { it.id in inProgress && !JobStage.of(it).quiet }
                 if (open.isNotEmpty()) {
                     Text("Letters in progress", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
                     for (job in open) {

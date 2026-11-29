@@ -23,10 +23,16 @@ Runs on the host (the ``claude`` CLI and its login live there), not in the backe
     users                              the profiles in Firestore (find your LW_USER_ID)
 
 Configuration: the backend's ``.env`` (vendor keys, Firestore project), plus ``LW_USER_ID`` (the
-Google ``sub`` the app signs in with; optional when Firestore holds exactly one profile). Vendors,
-rewrite rounds and final comments come with each job (the phone sends them); the flags above only
-fill in for a job that has none, and a job with no vendors uses three (Claude Code when installed). Anthropic always runs as
-Claude Code here; the Anthropic API is for realtime calls (the phone, the web app). On the host the batch uses ``gcloud-credentials.json`` from the repository and
+Google ``sub`` the app signs in with; optional when Firestore holds exactly one profile). Rewrite
+rounds and final comments come with each job (the phone sends them); the flags above only fill in
+for a job that has none. Vendors are the batch's own rule, not the job's (:func:`default_vendors`):
+Claude Code and Grok through Cursor (subscriptions, when their CLI is on this host), Mistral, and
+two of Gemini, OpenAI and DeepSeek taking turns per job. Gemini and OpenAI write their letters
+through their batch APIs (:mod:`letter_writer.clients.batch_api`): a job is ready with
+HALF_READY_LETTERS letters while one is still out (``vendors_pending``, "half ready" in the apps),
+and each wake collects what came back. ``--vendors`` overrides the rule, for tests. Anthropic
+always runs as Claude Code here; the Anthropic API is for realtime calls (the phone, the web app).
+On the host the batch uses ``gcloud-credentials.json`` from the repository and
 Ollaya on ``127.0.0.1:11435`` unless told otherwise (see :func:`apply_host_defaults`).
 
 The daemon's knobs (flags or env): ``--interval-hours`` / ``LW_WAKE_INTERVAL_HOURS`` (default 3),
@@ -37,9 +43,12 @@ archived and left alone until the user re-enables it).
 from __future__ import annotations
 
 import argparse
+import contextvars
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -54,6 +63,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from . import fit_score as fit_scores
 from . import headless
 from . import opportunity_store as ops
+from .clients import batch_api
 from .clients.base import ModelVendor
 
 logger = logging.getLogger("letter_writer.batch")
@@ -95,24 +105,54 @@ class DraftSettings:
         return bool(str((state or {}).get(letter) or "").strip())
 
 
-# Default when a job names no vendors: three, Claude Code first when its CLI is installed. Anthropic
-# is never in the list (the batch runs it as Claude Code), so the API alone gets no priority.
-DEFAULT_API_VENDORS = ("openai", "gemini", "mistral")
+# Every job: the subscription vendors installed here (Claude Code, Grok through Cursor), these API
+# vendors, and one pair of PAIR_POOL taking turns per job (:func:`default_vendors`). Anthropic is
+# never listed (the batch runs it as Claude Code).
+FIXED_API_VENDORS = ("mistral",)
+PAIR_POOL = ("gemini", "openai", "deepseek")
+PAIRS = tuple(itertools.combinations(PAIR_POOL, 2))
+# Jobs are independent, so a run drafts up to PARALLEL_JOBS of them at once (``--parallel-jobs``);
+# one vendor drafts for at most VENDOR_PARALLEL_JOBS jobs at a time, so the jobs spread over the
+# vendors instead of all hitting one (the subscription CLIs also cap their own calls at 2).
+PARALLEL_JOBS = 4
+VENDOR_PARALLEL_JOBS = 3
+_vendor_slots: Dict[str, threading.BoundedSemaphore] = {}
+_vendor_slots_lock = threading.Lock()
+
+
+def _vendor_slot(vendor: str) -> threading.BoundedSemaphore:
+    with _vendor_slots_lock:
+        return _vendor_slots.setdefault(vendor, threading.BoundedSemaphore(VENDOR_PARALLEL_JOBS))
+
+
+def _in_parallel(items: Sequence[Any], fn: Callable[[Any], Any], workers: int) -> List[Any]:
+    """``fn(item)`` for each item, up to ``workers`` at once, each in a copy of the caller's
+    context; results in item order. ``fn`` must not raise for one item's failure."""
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, fn, item) for item in items]
+        return [f.result() for f in futures]
 # A job lands in ``ready`` only with at least this many letters available: when a vendor errors,
 # another one is tried (:func:`fallback_vendors`) until enough letters exist or no untried vendor is
 # left, and the job then goes to ``failed`` instead.
 MIN_READY_LETTERS = 3
+# While letters are still out at a batch API, a job is ready (half ready, with ``vendors_pending``)
+# from this many letters on, and waits in ``drafting`` below that.
+HALF_READY_LETTERS = 4
+# Jobs whose late letters are still collected once the user has moved them on from ready.
+COLLECT_STATUSES = (ops.READY, ops.DONE, ops.APPLIED)
 MAX_REWRITE_ROUNDS = 2
 LEGACY_SETTINGS = DraftSettings(rewrite_rounds=1, final_feedback=False)
 # Keys the batch adds to a vendor's stored state: which text its comments are about
 # (`draft_letter`, `final_letter`, or none) and the settings it was drafted with.
 STATE_MARKERS = ("comments_on", "batch_settings")
-SUBSCRIPTION_VENDORS = frozenset({ModelVendor.CLAUDE_CODE.value})
+SUBSCRIPTION_VENDORS = frozenset({ModelVendor.CLAUDE_CODE.value, ModelVendor.CURSOR.value})
 LEASE_S = 2 * 3600.0
 STRONG_LEVELS = ("Professional", "Senior professional")
 WEAK_LEVELS = ("Newbie", "Amateur")
 IMPORTANT_NEEDS = ("critical", "necessary", "expected")
-FEEDBACK_CATEGORIES = ("instruction", "accuracy", "precision", "company_fit", "goal_fit", "user_fit", "human")
+FEEDBACK_CATEGORIES = ops.FEEDBACK_CATEGORIES
 
 # The daemon's defaults: how often it wakes, how many letters it drafts per rolling 24 hours, and
 # how long a rated job waits for a drafting slot before it is archived (flags/env override them).
@@ -173,45 +213,53 @@ def user_id_from_env(explicit: Optional[str] = None, profiles: Optional[Callable
     )
 
 
-def default_vendors() -> List[str]:
-    """Three vendors: ``claude_code`` when the CLI is on this host, then API vendors to fill up to three."""
+def subscription_vendors() -> List[str]:
+    """The subscription vendors whose CLI is on this host: Claude Code, then Grok through Cursor."""
     from .clients.claude_code import claude_binary
+    from .clients.cursor import cursor_binary
 
-    first = [ModelVendor.CLAUDE_CODE.value] if claude_binary() else []
-    return first + list(DEFAULT_API_VENDORS[: 3 - len(first)])
+    return [v.value for v, installed in ((ModelVendor.CLAUDE_CODE, claude_binary), (ModelVendor.CURSOR, cursor_binary)) if installed()]
+
+
+def default_vendors(job_id: str) -> List[str]:
+    """The installed subscription vendors, Mistral, and the job's pair of PAIR_POOL. The pairs take
+    turns by job id (stable across wakes), so each pool vendor drafts about as often as the others."""
+    pair = PAIRS[int(hashlib.sha256(job_id.encode("utf-8")).hexdigest(), 16) % len(PAIRS)]
+    return subscription_vendors() + list(FIXED_API_VENDORS) + list(pair)
 
 
 def requested_vendors(opp: Dict[str, Any], cli_vendors: Optional[Sequence[str]]) -> List[str]:
-    """The job's own choice (the phone sends it), else ``--vendors``, else :func:`default_vendors`.
-    ``anthropic`` runs as ``claude_code`` here (one vendor: the batch uses Claude Code, realtime
-    calls use the API). Unknown names are dropped."""
-    raw: Iterable[str] = opp.get("vendors_requested") or cli_vendors or default_vendors()
+    """``--vendors``, else :func:`default_vendors`; the job's own list (the phone sends one) is
+    ignored. ``anthropic`` runs as ``claude_code`` here, and ``grok`` as ``cursor`` when Cursor is
+    installed (a model we have through a harness never goes through its API). Unknown names are dropped."""
+    from .client import harness_for
+
+    raw: Iterable[str] = cli_vendors or default_vendors(str(opp.get("id") or ""))
     valid = {v.value for v in ModelVendor}
     out: List[str] = []
     for v in raw:
         key = str(v).strip().lower()
         if key == ModelVendor.ANTHROPIC.value:
             key = ModelVendor.CLAUDE_CODE.value
+        elif key in valid and (harness := harness_for(ModelVendor(key))) is not None:
+            key = harness.value  # grok runs through Cursor when it is installed
         if key in valid and key not in out:
             out.append(key)
     return out
 
 
 def fallback_vendors(tried: Iterable[str]) -> List[str]:
-    """Vendors not in ``tried``, in the order a missing letter tries them: Claude Code when its
-    CLI is installed, then the API defaults, then any other vendor. ``anthropic`` is never listed
-    (the batch runs it as ``claude_code``)."""
-    from .clients.claude_code import claude_binary
-
+    """Vendors not in ``tried``, in the order a missing letter tries them: the installed
+    subscription vendors, Mistral, the pair pool, then any other vendor. ``anthropic`` is never
+    listed (the batch runs it as ``claude_code``), nor ``grok`` when Cursor is installed (it runs
+    Grok). Fallbacks draft in realtime, never by batch."""
+    subscriptions = subscription_vendors()
     skip = set(tried) | {ModelVendor.ANTHROPIC.value}
-    head = [ModelVendor.CLAUDE_CODE.value] if claude_binary() else []
-    ordered = head + [v for v in DEFAULT_API_VENDORS if v not in head]
-    # Any remaining vendor — never anthropic, and claude_code only via the head above.
-    ordered += [
-        v.value
-        for v in ModelVendor
-        if v.value not in ordered and v.value not in skip and v.value != ModelVendor.CLAUDE_CODE.value
-    ]
+    if ModelVendor.CURSOR.value in subscriptions:
+        skip.add(ModelVendor.GROK.value)  # Grok runs through Cursor (subscription), not the xAI API
+    ordered = subscriptions + list(FIXED_API_VENDORS) + list(PAIR_POOL)
+    # Any remaining vendor — never anthropic, and a subscription vendor only when installed (above).
+    ordered += [v.value for v in ModelVendor if v.value not in ordered and v.value not in SUBSCRIPTION_VENDORS]
     return [v for v in ordered if v not in skip]
 
 
@@ -230,14 +278,7 @@ def fit_summary(extraction: Dict[str, Any], limit: int = 8) -> Dict[str, List[st
 
 def count_input_needed(vendors: Dict[str, Any]) -> int:
     """Open questions across vendors (feedback items in INPUT_NEEDED)."""
-    total = 0
-    for state in (vendors or {}).values():
-        feedback = (state or {}).get("feedback") or {}
-        for cat in FEEDBACK_CATEGORIES:
-            for item in feedback.get(cat) or []:
-                if isinstance(item, dict) and str(item.get("status", "")).upper() == "INPUT_NEEDED":
-                    total += 1
-    return total
+    return len(ops.input_needed_items(vendors))
 
 
 def guidance_note(opp: Dict[str, Any]) -> str:
@@ -375,15 +416,20 @@ def process_opportunity(
     research_vendor: str = "openai",
     spending_check: Optional[Callable[[str], Optional[str]]] = None,
     on_progress: Optional[Callable[[str, Sequence[str]], None]] = None,
+    only: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Draft one claimed job. Returns the fields to write when the lease ends (including
     ``status``); never raises for a single vendor's failure. Vendors run in waves: when one errors
     (or was never requested), :func:`fallback_vendors` supplies another until ``MIN_READY_LETTERS``
-    letters are available or no untried vendor is left. ``status`` is ``ready`` only with at least
-    ``MIN_READY_LETTERS`` letters, else ``failed``. ``on_progress(step, vendors_done)`` is told each
-    step (``reading``, ``research``, ``drafting``) and each finished vendor."""
+    letters are available or no untried vendor is left. The job's batch-API vendors
+    (:data:`batch_api.BATCH_VENDORS`) that are still waiting for an answer are ``vendors_pending``,
+    not failed. ``status``: with vendors pending, ``ready`` from ``HALF_READY_LETTERS`` letters and
+    ``drafting`` (waiting) below; with none, ``ready`` from ``MIN_READY_LETTERS`` letters, else
+    ``failed``. ``only`` limits the drafting to those vendors (collecting late letters).
+    ``on_progress(step, vendors_done)`` is told each step (``reading``, ``research``, ``drafting``)
+    and each finished vendor."""
     report = on_progress or (lambda step, done: None)
-    from .clients.claude_code import subscription_spend_usd
+    from .clients.claude_code import job_spend
     from .firestore_store import get_user_data
     from letter_writer_server.api.extract_pipeline import run_capture_extract
 
@@ -396,7 +442,7 @@ def process_opportunity(
     data = headless.initial_session(user_id, user_data)
     if not str(data.get("cv_text") or "").strip():
         raise BatchError("No CV in the profile (personal_data.cv_revisions is empty).")
-    spend_before = subscription_spend_usd()
+    subscription_spent = job_spend()  # this job's own estimate: other jobs run alongside
     fingerprint = capture_fingerprint(text, html)
     previous = store.load_state(opp_id)
     kept, fallback = reusable_drafts(previous, fingerprint, settings)
@@ -433,8 +479,11 @@ def process_opportunity(
     if note:
         common.setdefault("metadata", {}).setdefault("common", {})["additional_user_info"] = note
 
-    errors: Dict[str, str] = {}
-    runnable = [v for v in vendors if v not in kept]
+    # Collecting late letters keeps the errors of the vendors it does not draft again.
+    errors: Dict[str, str] = {k: v for k, v in (opp.get("vendors_failed") or {}).items() if k not in only} if only is not None else {}
+    runnable = [v for v in vendors if v not in kept and (only is None or v in only)]
+    batched = {v for v in vendors if v in batch_api.BATCH_VENDORS}
+    pending: set = set()
     # The spending limit is checked once for the whole pool (the job's vendors plus the fallbacks
     # below); a blocked API vendor never runs and its reason is recorded on the job.
     blocked: Optional[str] = None
@@ -464,6 +513,26 @@ def process_opportunity(
             done_now = list(finished)
         report("drafting", done_now)
 
+    def draft_one(vendor: str, sess: headless.HeadlessSession) -> None:
+        with _vendor_slot(vendor):
+            _draft_one(vendor, sess)
+
+    def _draft_one(vendor: str, sess: headless.HeadlessSession) -> None:
+        if vendor not in batched:
+            draft_vendor(vendor, sess, user_id=user_id, settings=settings)
+            return
+        with batch_api.replaying(opp_id, vendor) as log:
+            try:
+                draft_vendor(vendor, sess, user_id=user_id, settings=settings)
+            except batch_api.BatchPending:
+                with save_lock:
+                    pending.add(vendor)
+                raise RuntimeError(f"{vendor} is waiting for its batch") from None
+            except batch_api.BatchFailed as exc:
+                raise RuntimeError(str(exc)) from None
+            # Replayed calls cost nothing on this wake; the log knows what the whole run cost.
+            sess["vendors"][vendor] = {**sess["vendors"][vendor], "cost": log.total_cost()}
+
     def run_wave(wave: Sequence[str], *, record_blocked: bool) -> None:
         """Draft one wave of vendors in parallel; a blocked API vendor never runs — in the first
         wave its reason is recorded on the job, in a fallback wave it is just skipped (one block
@@ -477,20 +546,16 @@ def process_opportunity(
                 do.append(v)
         if not do:
             return
-        _, failed = headless.run_vendors_parallel(
-            common,
-            do,
-            lambda vendor, s: draft_vendor(vendor, s, user_id=user_id, settings=settings),
-            session_key,
-            on_finished=vendor_finished,
-        )
-        errors.update(failed)
+        _, failed = headless.run_vendors_parallel(common, do, draft_one, session_key, on_finished=vendor_finished)
+        errors.update({v: e for v, e in failed.items() if v not in pending})
+        for v in pending:
+            errors.pop(v, None)
 
     run_wave(runnable, record_blocked=True)
     # A vendor that errored is replaced by another: keep drafting until MIN_READY_LETTERS letters
     # are available or no untried vendor is left — the job then fails below instead of landing in
     # ready with fewer letters than that.
-    tried = set(runnable)
+    tried = set(runnable) | set(saved)
     while len(saved) < MIN_READY_LETTERS:
         wave = fallback_vendors(tried)[: MIN_READY_LETTERS - len(saved)]
         if not wave:
@@ -522,18 +587,28 @@ def process_opportunity(
 
     # A kept Claude Code draft keeps the subscription estimate of the run that wrote it.
     prior_subscription = float(opp.get("cost_subscription_estimate_usd") or 0.0) if any(v in SUBSCRIPTION_VENDORS for v in kept) else 0.0
-    fields: Dict[str, Any] = {
+    if pending:
+        # Letters still out at a batch API: half ready from HALF_READY_LETTERS letters, else wait.
+        status = ops.READY if len(done) >= HALF_READY_LETTERS else ops.DRAFTING
+    else:
         # Ready needs at least MIN_READY_LETTERS letters available; fewer (every vendor errored
         # before that many letters existed) means the job goes to the failed bucket.
-        "status": ops.READY if len(done) >= MIN_READY_LETTERS else ops.FAILED,
+        status = ops.READY if len(done) >= MIN_READY_LETTERS else ops.FAILED
+    fields: Dict[str, Any] = {
+        "status": status,
         "vendors_requested": list(vendors),
         **settings.as_dict(),
         "vendors_done": done,
         "vendors_failed": errors,
+        "vendors_pending": sorted(pending),
+        # Every batch this job submitted, with its submitted / started / completed times.
+        "batch_jobs": [b for v in sorted(batched) for b in batch_api.CallLog(opp_id, v).batches()],
         "input_needed_count": count_input_needed(session.get("vendors") or {}),
+        # The questions themselves, so the web can list them without reading the drafts' state.
+        "input_needed": ops.input_needed_items(session.get("vendors") or {}),
         "fit_summary": fit_summary(extraction),
         "cost_api_usd": round(sum(_vendor_cost(states[v]) for v in api_vendors_done), 4),
-        "cost_subscription_estimate_usd": round(prior_subscription + subscription_spend_usd() - spend_before, 4),
+        "cost_subscription_estimate_usd": round(prior_subscription + subscription_spent[0], 4),
     }
     for field, key in (("title", "job_title"), ("company", "company_name"), ("location", "location")):
         if not str(opp.get(field) or "").strip() and extraction.get(key):
@@ -558,9 +633,12 @@ def _draft_claimed(
     settings: DraftSettings = DraftSettings(),
     research_vendor: str = "openai",
     spending_check: Optional[Callable[[str], Optional[str]]] = default_spending_check,
+    only: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Draft one claimed (``drafting``, leased) job and end the lease: ``ready``, or ``failed``
-    with each vendor's error. Never raises for a single job's failure."""
+    """Draft one claimed (``drafting``, leased) job and end the lease: ``ready``, ``failed`` with
+    each vendor's error, or still ``drafting`` without a lease while too few letters are back from
+    the batch APIs (the next wake's :func:`collect_batches` takes it up). Never raises for a single
+    job's failure."""
     vendors = requested_vendors(opp, cli_vendors)
     started = datetime.now(timezone.utc)
 
@@ -580,13 +658,62 @@ def _draft_claimed(
             research_vendor=research_vendor,
             spending_check=spending_check,
             on_progress=progress,
+            only=only,
         )
     except Exception as exc:
         logger.exception("drafting %s failed", opp["id"])
         fields = {"status": ops.FAILED, "vendors_requested": vendors, "vendors_done": [], "vendors_failed": {"batch": f"{type(exc).__name__}: {exc}"[:1000]}}
     status = fields.pop("status")
+    if status == ops.DRAFTING:
+        fields["progress"] = {"step": "batch", "vendors_done": fields["vendors_done"], "vendors_total": len(vendors), "started_at": started}
     store.finish_drafting(opp["id"], owner, status, fields)
-    return {"id": opp["id"], "status": status, "vendors_done": fields.get("vendors_done", []), "vendors_failed": fields.get("vendors_failed", {})}
+    out = {"id": opp["id"], "status": status, "vendors_done": fields.get("vendors_done", []), "vendors_failed": fields.get("vendors_failed", {})}
+    if fields.get("vendors_pending"):
+        out["vendors_pending"] = fields["vendors_pending"]
+    return out
+
+
+def collect_batches(
+    store: ops.OpportunityStore,
+    user_id: str,
+    owner: str,
+    *,
+    cli_vendors: Optional[Sequence[str]] = None,
+    settings: DraftSettings = DraftSettings(),
+    research_vendor: str = "openai",
+    parallel_jobs: int = PARALLEL_JOBS,
+) -> List[Dict[str, Any]]:
+    """Jobs with letters still out at a batch API (``vendors_pending``): a job waiting in
+    ``drafting`` is reclaimed and drafted on; a ready one (half ready, or moved on to done or
+    applied) gets its late letters added without a status change. Each pending vendor's run is
+    replayed, so a batch that answered moves that vendor on to its next step.
+
+    No spending check: the batches were sent when the job passed one. shortcut: a rewrite batch
+    sent here is new spend past the limit; check the limit here if that ever matters."""
+    def collect_one(opp: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        pending = list(opp.get("vendors_pending") or [])
+        if opp.get("status") == ops.DRAFTING:
+            claimed = store.claim_for_drafting(opp["id"], owner, LEASE_S, user_id=user_id)
+            if claimed is None:  # a live run still holds it
+                return None
+            return _draft_claimed(
+                store, claimed, owner, user_id, cli_vendors=cli_vendors, settings=settings,
+                research_vendor=research_vendor, spending_check=None, only=pending,
+            )
+        try:
+            fields = process_opportunity(
+                store, opp, user_id=user_id, vendors=requested_vendors(opp, cli_vendors),
+                settings=settings.for_job(opp), research_vendor=research_vendor, only=pending,
+            )
+        except Exception as exc:
+            logger.exception("collecting late letters for %s failed", opp["id"])
+            return {"id": opp["id"], "status": opp.get("status"), "error": f"{type(exc).__name__}: {exc}"[:200]}
+        fields.pop("status")
+        store.update_fields(opp["id"], fields)
+        return {"id": opp["id"], "status": opp.get("status"), "vendors_done": fields["vendors_done"], "vendors_pending": fields["vendors_pending"]}
+
+    jobs = [o for o in store.list_for_user(user_id, statuses=[ops.DRAFTING, *COLLECT_STATUSES]) if o.get("vendors_pending")]
+    return [r for r in _in_parallel(jobs, collect_one, parallel_jobs) if r is not None]
 
 
 def run_captured(
@@ -600,26 +727,38 @@ def run_captured(
     research_vendor: str = "openai",
     spending_check: Optional[Callable[[str], Optional[str]]] = default_spending_check,
     owner: Optional[str] = None,
+    parallel_jobs: int = PARALLEL_JOBS,
 ) -> List[Dict[str, Any]]:
-    """Manual override: claim and draft up to ``max_jobs`` captured jobs, one after the other,
-    ignoring the rating and the rolling cap (the daemon's :func:`run_cycle` is the scheduled path)."""
+    """Manual override: claim and draft up to ``max_jobs`` captured jobs, ``parallel_jobs`` at a
+    time, ignoring the rating and the rolling cap (the daemon's :func:`run_cycle` is the scheduled path)."""
     if dry_run:
         waiting = store.list_by_status(ops.CAPTURED, user_id)
         return [{"id": o["id"], "title": o.get("title", ""), "vendors": requested_vendors(o, cli_vendors), "dry_run": True} for o in waiting[:max_jobs]]
     owner = owner or f"batch-{socket.gethostname()}-{os.getpid()}"
-    report: List[Dict[str, Any]] = []
-    for _ in range(max(0, max_jobs)):
-        opp = store.claim_next_captured(owner, LEASE_S, user_id=user_id)
-        if opp is None:
-            break
-        report.append(
-            _draft_claimed(
+    claimed: List[str] = []
+    results: Dict[str, Dict[str, Any]] = {}
+    claim_lock = threading.Lock()
+
+    def next_job() -> Optional[Dict[str, Any]]:
+        with claim_lock:
+            if len(claimed) >= max_jobs:
+                return None
+            # A job left waiting for its batches has no lease: not again in this run.
+            opp = store.claim_next_captured(owner, LEASE_S, user_id=user_id, exclude=list(claimed))
+            if opp is not None:
+                claimed.append(opp["id"])
+            return opp
+
+    def worker(_: int) -> None:
+        while (opp := next_job()) is not None:
+            results[opp["id"]] = _draft_claimed(
                 store, opp, owner, user_id,
                 cli_vendors=cli_vendors, settings=settings,
                 research_vendor=research_vendor, spending_check=spending_check,
             )
-        )
-    return report
+
+    _in_parallel(range(max(0, min(parallel_jobs, max_jobs))), worker, parallel_jobs)
+    return [results[i] for i in claimed]
 
 
 # --- daemon: archive, rate, draft the best under the rolling cap ------------------------------
@@ -848,34 +987,42 @@ def run_cycle(
     owner: Optional[str] = None,
     dry_run: bool = False,
     now: Optional[datetime] = None,
+    parallel_jobs: int = PARALLEL_JOBS,
 ) -> Dict[str, Any]:
     """One wake of the daemon: archive expired rated jobs, fit-rate the proposed jobs that already
-    have their text and every captured job, then draft the best rated ones under the rolling 24h
-    cap. Returns what happened, for the routine's log."""
+    have their text, extract and fit-rate every captured job, collect letters back from the batch
+    APIs (:func:`collect_batches`, outside the cap), then draft the best rated ones under the
+    rolling 24h cap. Returns what happened, for the routine's log."""
     now = now or datetime.now(timezone.utc)
     archived = archive_expired(store, user_id, archive_days, now=now)
     proposed_rated = rate_proposed_text(store, user_id, spending_check=spending_check, dry_run=dry_run)
     rated = rate_captured(store, user_id, spending_check=spending_check, dry_run=dry_run)
     picked = select_for_drafting(store, user_id, daily_cap, now=now)
     drafted: List[Dict[str, Any]] = []
+    collected: List[Dict[str, Any]] = []
     if not dry_run:
         owner = owner or f"batch-{socket.gethostname()}-{os.getpid()}"
-        for opp in picked:
+        collected = collect_batches(
+            store, user_id, owner, cli_vendors=cli_vendors, settings=settings, research_vendor=research_vendor, parallel_jobs=parallel_jobs,
+        )
+
+        def draft_picked(opp: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             claimed = store.claim_for_drafting(opp["id"], owner, LEASE_S, user_id=user_id)
             if claimed is None:
-                continue  # another run took it between the pick and the claim
-            drafted.append(
-                _draft_claimed(
-                    store, claimed, owner, user_id,
-                    cli_vendors=cli_vendors, settings=settings,
-                    research_vendor=research_vendor, spending_check=spending_check,
-                )
+                return None  # another run took it between the pick and the claim
+            return _draft_claimed(
+                store, claimed, owner, user_id,
+                cli_vendors=cli_vendors, settings=settings,
+                research_vendor=research_vendor, spending_check=spending_check,
             )
+
+        drafted = [r for r in _in_parallel(picked, draft_picked, parallel_jobs) if r is not None]
     return {
         "archived": archived,
         "proposed_rated": proposed_rated,
         "rated": rated,
         "picked": [o["id"] for o in picked],
+        "collected": collected,
         "drafted": drafted,
         # A fresh "now": the claims of this cycle happened after the cycle's own start.
         "cap": {"daily_cap": int(daily_cap), "processed_last_24h": processed_in_window(store, user_id)},
@@ -919,8 +1066,11 @@ def run_daemon(
 def status_line(store: ops.OpportunityStore, user_id: str) -> str:
     counts = {s: 0 for s in ops.STATUSES}
     questions = 0
+    half_ready = 0
     for item in store.list_for_user(user_id):
         status = item.get("status") or ""
+        if status == ops.READY and item.get("vendors_pending"):
+            half_ready += 1  # counted as ready below as well
         if status in counts:
             counts[status] += 1
         if status == ops.READY:
@@ -931,6 +1081,8 @@ def status_line(store: ops.OpportunityStore, user_id: str) -> str:
     if counts[ops.DRAFTING]:
         parts.append(f"drafting {counts[ops.DRAFTING]}")
     parts.append(f"ready {counts[ops.READY]}" + (f" ({questions} questions)" if questions else ""))
+    if half_ready:
+        parts.append(f"of which half ready {half_ready}")
     if counts[ops.FAILED]:
         parts.append(f"failed {counts[ops.FAILED]}")
     if counts[ops.ARCHIVED]:
@@ -942,7 +1094,7 @@ def status_line(store: ops.OpportunityStore, user_id: str) -> str:
 
 
 def retry(store: ops.OpportunityStore, user_id: str, opp_id: str) -> Dict[str, Any]:
-    return store.set_status(opp_id, ops.CAPTURED, from_states=[ops.FAILED, ops.READY], user_id=user_id, fields={"vendors_failed": {}})
+    return store.set_status(opp_id, ops.CAPTURED, from_states=[ops.FAILED, ops.READY], user_id=user_id, fields={"vendors_failed": {}, "vendors_pending": []})
 
 
 # --- CLI ---------------------------------------------------------------------------------------
@@ -972,6 +1124,7 @@ def _parser() -> argparse.ArgumentParser:
         help="comment the last version for jobs that don't say (default on)",
     )
     rc.add_argument("--research-vendor", default=os.environ.get("LW_RESEARCH_VENDOR", "openai"))
+    rc.add_argument("--parallel-jobs", type=int, default=PARALLEL_JOBS, help=f"jobs drafted at once (default {PARALLEL_JOBS})")
     rc.add_argument("--dry-run", action="store_true")
     rc.add_argument(
         "--detach",
@@ -994,6 +1147,7 @@ def _parser() -> argparse.ArgumentParser:
         help="comment the last version for jobs that don't say (default on)",
     )
     dn.add_argument("--research-vendor", default=os.environ.get("LW_RESEARCH_VENDOR", "openai"))
+    dn.add_argument("--parallel-jobs", type=int, default=PARALLEL_JOBS, help=f"jobs drafted at once (default {PARALLEL_JOBS})")
     dn.add_argument("--dry-run", action="store_true")
     sub.add_parser("status", help="one-line summary")
     sub.add_parser("users", help="list the profiles in Firestore (to find LW_USER_ID)")
@@ -1004,7 +1158,6 @@ def _parser() -> argparse.ArgumentParser:
     sd.add_argument("--text-file", type=Path)
     sd.add_argument("--title", default="")
     sd.add_argument("--company", default="")
-    sd.add_argument("--vendors", help="comma-separated vendors for this job")
     return p
 
 
@@ -1077,6 +1230,7 @@ def main(argv: Optional[Sequence[str]] = None, store: Optional[ops.OpportunitySt
             settings=DraftSettings(rewrite_rounds=args.rewrite_rounds, final_feedback=args.final_feedback),
             dry_run=args.dry_run,
             research_vendor=args.research_vendor,
+            parallel_jobs=args.parallel_jobs,
         )
         print(json.dumps(report))
     elif args.command == "daemon":
@@ -1088,6 +1242,7 @@ def main(argv: Optional[Sequence[str]] = None, store: Optional[ops.OpportunitySt
             settings=DraftSettings(rewrite_rounds=args.rewrite_rounds, final_feedback=args.final_feedback),
             research_vendor=args.research_vendor,
             dry_run=args.dry_run,
+            parallel_jobs=args.parallel_jobs,
         )
         if args.once:
             print(json.dumps(run_cycle(store, user_id, **cycle_kwargs)))
@@ -1100,10 +1255,7 @@ def main(argv: Optional[Sequence[str]] = None, store: Optional[ops.OpportunitySt
         print(f"{args.opportunity_id} queued for the next run")
     elif args.command == "seed":
         text = args.text_file.read_text(encoding="utf-8") if args.text_file else ""
-        vendors = [v for v in (args.vendors or "").split(",") if v.strip()]
-        opp_id, status, message = store.capture(
-            user_id, url=args.url, text=text, via="manual", title=args.title, company=args.company, vendors_requested=vendors
-        )
+        opp_id, status, message = store.capture(user_id, url=args.url, text=text, via="manual", title=args.title, company=args.company)
         print(json.dumps({"id": opp_id, "status": status, "message": message}))
     return 0
 

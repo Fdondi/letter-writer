@@ -1,0 +1,31 @@
+{
+  "_comment": "Cursor agent CLI (cursor-agent -p) on the host's Cursor subscription, running Grok (letter_writer.batch only). Prices are 0: this is not API spend. Model ids are Cursor's names (`cursor-agent --list-models`); the effort is part of the id. No -fast variants: they use up the plan's usage faster.",
+  "defaults": {
+    "search": 0.0
+  },
+  "roles": {
+    "extraction":       "grok-4.7-low",
+    "feedback":         "grok-4.7-low",
+    "feedback_review":  "grok-4.7-low",
+    "feedback_context": "grok-4.7-low",
+    "rag_ranker":       "grok-4.7-low",
+    "company_research": "grok-4.7-medium",
+    "letter_plan":      "grok-4.7-medium",
+    "letter_draft":     "grok-4.7-medium",
+    "paragraph":        "grok-4.7-medium",
+    "letter_refine":    "grok-4.7-medium",
+    "agentic":          "grok-4.7-low",
+    "autocomplete":     "grok-4.7-low",
+    "autocomplete_plan": "grok-4.7-medium",
+    "translation":      "grok-4.7-low"
+  },
+  "models": {
+    "_fallback": "used when Cursor answers resource_exhausted for the model (Grok 4.7 is quota-limited on the plan)",
+    "grok-4.7-low":    { "input": 0.0, "output": 0.0, "fallback": "cursor-grok-4.6-low" },
+    "grok-4.7-medium": { "input": 0.0, "output": 0.0, "fallback": "cursor-grok-4.6-medium" },
+    "grok-4.7-high":   { "input": 0.0, "output": 0.0, "fallback": "cursor-grok-4.6-high" },
+    "cursor-grok-4.6-low":    { "input": 0.0, "output": 0.0 },
+    "cursor-grok-4.6-medium": { "input": 0.0, "output": 0.0 },
+    "cursor-grok-4.6-high":   { "input": 0.0, "output": 0.0 }
+  }
+}

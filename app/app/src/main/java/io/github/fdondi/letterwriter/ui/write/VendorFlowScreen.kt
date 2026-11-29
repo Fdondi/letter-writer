@@ -176,7 +176,7 @@ private fun VendorPage(graph: AppGraph, s: WorkSession, vendor: String, busy: St
                 if (PipelineSession.isPhoneVendor(vendor)) {
                     "Drafted by the desktop pipeline."
                 } else {
-                    "Drafted by the desktop pipeline. ${vendorLabel(vendor)} runs on the desktop; a rewrite here goes through the ${if (vendor == "claude_code") "Anthropic API" else "API of one of your vendors"}."
+                    "Drafted by the desktop pipeline. ${vendorLabel(vendor)} runs on the desktop; a rewrite here goes through the ${when (vendor) { "claude_code" -> "Anthropic API"; "cursor" -> "xAI API"; else -> "API of one of your vendors" }}."
                 },
                 style = MaterialTheme.typography.bodySmall,
             )

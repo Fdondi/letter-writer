@@ -59,7 +59,7 @@ class PipelineSessionTest {
     fun claudeCodeIsShownButRewrittenByAPhoneVendor() {
         assertFalse(PipelineSession.isPhoneVendor("claude_code"))
         assertTrue(PipelineSession.isPhoneVendor("openai"))
-        assertEquals("Anthropic (Claude Code)", PipelineSession.label("claude_code"))
+        assertEquals("Anthropic [Code]", PipelineSession.label("claude_code"))
         assertTrue(PipelineSession.STAND_INS.getValue("claude_code").isNotEmpty())
     }
 

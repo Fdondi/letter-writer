@@ -254,4 +254,72 @@ describe("applyRestoredSessionState", () => {
     expect(setters.setCompanyName).toHaveBeenCalledWith("Acme");
     expect(setters.setJobTitle).toHaveBeenCalledWith("Engineer");
   });
+
+  it("extracts the drafts' open questions (INPUT_NEEDED) with their quote anchors", () => {
+    const setters = { setPhaseSessionId: jest.fn(), setJobText: jest.fn() };
+    const result = applyRestoredSessionState(
+      {
+        job_text: "Posting",
+        vendors: {
+          openai: {
+            draft_letter: "Dear team,\n\nI led the migration.",
+            feedback: {
+              accuracy: [
+                {
+                  id: "q1",
+                  observation: "The migration result is missing.",
+                  type: "PLEASE_FIX",
+                  status: "INPUT_NEEDED",
+                  user_instructions: "Say what the migration achieved, or skip.",
+                  quote: "I led the migration.",
+                  matched_text: "I led the migration.",
+                },
+                { id: "q2", observation: "Whole-letter nit.", type: "PLEASE_FIX", status: "NOT_NEEDED" },
+              ],
+            },
+          },
+          mistral: {
+            feedback: {
+              goal_fit: [
+                {
+                  id: "q3",
+                  observation: "The goal is vague.",
+                  type: "PLEASE_FIX",
+                  status: "INPUT_NEEDED",
+                  user_instructions: "Say which team you want to join.",
+                },
+              ],
+            },
+          },
+        },
+      },
+      setters,
+      { sessionId: "s" }
+    );
+    expect(result.inputQuestions).toEqual([
+      {
+        id: "q1",
+        vendor: "openai",
+        category: "accuracy",
+        observation: "The migration result is missing.",
+        user_instructions: "Say what the migration achieved, or skip.",
+        quote: "I led the migration.",
+        matched_text: "I led the migration.",
+      },
+      {
+        id: "q3",
+        vendor: "mistral",
+        category: "goal_fit",
+        observation: "The goal is vague.",
+        user_instructions: "Say which team you want to join.",
+        quote: "",
+        matched_text: "",
+      },
+    ]);
+  });
+
+  it("returns no questions without vendors", () => {
+    const result = applyRestoredSessionState({}, {}, {});
+    expect(result.inputQuestions).toEqual([]);
+  });
 });

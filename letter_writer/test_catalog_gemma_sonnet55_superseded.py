@@ -75,7 +75,8 @@ def _bare(cls):
 
 
 def _picker_by_id():
-    return {m["id"]: m for models in get_all_model_pricing().values() for m in models}
+    # LM Studio ids (local) can equal API ids (gemma-4-26b-a4b-it); the picker selects vendor/model.
+    return {m["id"]: m for models in get_all_model_pricing().values() for m in models if m["vendor_key"] != "local"}
 
 
 def _gemini_capture(client):

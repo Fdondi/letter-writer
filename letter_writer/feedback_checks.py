@@ -10,6 +10,7 @@ from langsmith import traceable
 
 from . import prompts
 from .clients.base import BaseClient, ModelRole
+from .clients import batch_api
 from .clients.llm_errors import reraise_if_insufficient_credits
 from .feedback_topics import AGENTIC_TOPIC_KEYS, get_agentic_topic_context_from_registry
 from .instructions import get_style_instructions
@@ -1098,7 +1099,7 @@ def _annotate_phased_feedback(out: Dict[str, List[Dict[str, Any]]], draft_letter
     except Exception:
         logger.exception("attaching quote spans to vendor feedback failed")
     try:
-        annotate_feedback_validity(out, draft_letter)
+        batch_api.replay_annotations(out, draft_letter, annotate_feedback_validity)
     except Exception:
         logger.exception("Laya feedback scoring failed")
 

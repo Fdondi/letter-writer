@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from langsmith import traceable
 
 from . import prompts
+from .clients import batch_api
 from .clients.base import BaseClient, ModelRole
 from .clients.llm_errors import reraise_if_insufficient_credits
 from .instructions import (
@@ -243,13 +244,14 @@ def generate_letter(
     last_error = ""
     for attempt in range(1, max_retries + 1):
         try:
-            last_raw = client.call(
-                model_role if model_role is not None else ModelRole.LETTER_DRAFT,
-                system,
-                [prompts.load("generation/draft_user.txt")],
-                response_format=DRAFT_LETTER_JSON_SCHEMA,
-                system_cache_prefix=context,
-            )
+            with batch_api.letter_call():
+                last_raw = client.call(
+                    model_role if model_role is not None else ModelRole.LETTER_DRAFT,
+                    system,
+                    [prompts.load("generation/draft_user.txt")],
+                    response_format=DRAFT_LETTER_JSON_SCHEMA,
+                    system_cache_prefix=context,
+                )
             data = _extract_json_value(last_raw)
             return parse_draft_letter_output(data)
         except (json.JSONDecodeError, TypeError, ValueError) as e:

@@ -113,6 +113,29 @@ def serialize(opp: Dict[str, Any], *, full: bool = False) -> Dict[str, Any]:
     return _jsonable(out)
 
 
+def _input_needed_for(store: ops.OpportunityStore, opp: Dict[str, Any], user_id: str) -> List[Dict[str, Any]]:
+    """The job's open questions (``input_needed``). The batch stores them on the job when it
+    finishes drafting; jobs finished before that only carry the count, so fall back to the
+    drafts' state. Never raises: a job without readable drafts just lists no questions."""
+    if "input_needed" in opp:
+        return opp.get("input_needed") or []
+    if not opp.get("input_needed_count"):
+        return []
+    try:
+        state = store.load_state(str(opp.get("id")), user_id)
+    except Exception:
+        logger.warning("could not load the drafts of %s for its open questions", opp.get("id"), exc_info=True)
+        return []
+    return ops.input_needed_items((state or {}).get("vendors") or {})
+
+
+def _serialize_with_questions(store: ops.OpportunityStore, opp: Dict[str, Any], user_id: str, *, full: bool = False) -> Dict[str, Any]:
+    out = serialize(opp, full=full)
+    if out.get("input_needed_count") or "input_needed" in out:
+        out["input_needed"] = _input_needed_for(store, opp, user_id)
+    return out
+
+
 def _transition(store: ops.OpportunityStore, opp_id: str, user_id: str, to_state: str, from_states: List[str], fields=None):
     try:
         return store.set_status(opp_id, to_state, from_states=from_states, user_id=user_id, fields=fields)
@@ -169,9 +192,13 @@ class ReenableRequest(BaseModel):
 @router.get("/")
 def list_opportunities(status: Optional[str] = None, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
     statuses = [s.strip() for s in (status or "").split(",") if s.strip()] or None
-    items = store.list_for_user(_user_id(session), statuses)
+    uid = _user_id(session)
+    items = store.list_for_user(uid, statuses)
     in_progress = work_slots.opportunities_in_progress(session)
-    return {"status": "ok", "opportunities": [{**serialize(o), "in_progress": o.get("id") in in_progress} for o in items]}
+    return {
+        "status": "ok",
+        "opportunities": [{**_serialize_with_questions(store, o, uid), "in_progress": o.get("id") in in_progress} for o in items],
+    }
 
 
 @router.get("/{opp_id}/")
@@ -182,7 +209,7 @@ def get_opportunity(opp_id: str, session: Session = Depends(get_session), store:
         opp = None
     if not opp:
         raise HTTPException(status_code=404, detail="Opportunity not found")
-    return {"status": "ok", "opportunity": serialize(opp, full=True)}
+    return {"status": "ok", "opportunity": _serialize_with_questions(store, opp, _user_id(session), full=True)}
 
 
 @router.post("/{opp_id}/approve/")
@@ -219,7 +246,7 @@ def unskip(opp_id: str, session: Session = Depends(get_session), store: ops.Oppo
 
 @router.post("/{opp_id}/retry/")
 def retry(opp_id: str, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
-    opp = _transition(store, opp_id, _user_id(session), ops.CAPTURED, [ops.FAILED, ops.READY], {"vendors_failed": {}})
+    opp = _transition(store, opp_id, _user_id(session), ops.CAPTURED, [ops.FAILED, ops.READY], {"vendors_failed": {}, "vendors_pending": []})
     return {"status": "ok", "opportunity": serialize(opp)}
 
 

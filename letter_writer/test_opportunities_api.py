@@ -70,6 +70,53 @@ def test_list_and_triage(env):
     assert client.post(f"/api/opportunities/{proposed}/approve/").status_code == 409
 
 
+def test_list_carries_open_questions_of_older_jobs_from_the_drafts_state(env):
+    """Jobs finished before ``input_needed`` was stored on them only have the count; the list and
+    get endpoints then read the drafts' state, so the "questions for you" chip can list them."""
+    client, _, store = env
+    opp_id, _, _ = store.capture(USER, url=JOB_URL, text="Posting", via="extension")
+    store.claim_next_captured("b", user_id=USER)
+    store.save_state(
+        opp_id,
+        {
+            "job_text": "Posting",
+            "vendors": {
+                "openai": {
+                    "draft_letter": "D",
+                    "feedback": {
+                        "accuracy": [
+                            {
+                                "id": "q1",
+                                "observation": "The migration result is missing.",
+                                "type": "PLEASE_FIX",
+                                "status": "INPUT_NEEDED",
+                                "user_instructions": "Say what the migration achieved, or skip.",
+                                "quote": "I led the migration.",
+                            }
+                        ]
+                    },
+                }
+            },
+        },
+    )
+    store.finish_drafting(opp_id, "b", ops.READY, {"vendors_done": ["openai"], "input_needed_count": 1})
+    opp = next(i for i in client.get("/api/opportunities/").json()["opportunities"] if i["id"] == opp_id)
+    assert opp["input_needed_count"] == 1
+    assert opp["input_needed"] == [
+        {
+            "id": "q1",
+            "vendor": "openai",
+            "category": "accuracy",
+            "observation": "The migration result is missing.",
+            "user_instructions": "Say what the migration achieved, or skip.",
+            "quote": "I led the migration.",
+            "matched_text": "",
+        }
+    ]
+    single = client.get(f"/api/opportunities/{opp_id}/").json()["opportunity"]
+    assert single["input_needed"] == opp["input_needed"]
+
+
 def test_approving_a_proposal_with_its_text_queues_it(env):
     client, _, store = env
     opp_id, _ = store.upsert_proposed(USER, url=JOB_URL, title="Engineer", text="Full posting")

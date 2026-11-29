@@ -58,7 +58,7 @@ def test_plain_call_has_no_tools_and_isolated_settings():
     assert _flag(argv, "--model") == "claude-opus-5-5"
     assert _flag(argv, "--effort") == "medium"
     # The cached document block is merged into the replaced system prompt.
-    assert _flag(argv, "--system-prompt") == "DOCS\n\nSYSTEM"
+    assert rec.calls[0]["files"]["system_prompt.txt"] == "DOCS\n\nSYSTEM"
     assert "--json-schema" not in argv
     # User text only travels on stdin, never in argv.
     assert rec.calls[0]["stdin"] == "first\n\nsecond"
@@ -127,12 +127,14 @@ def test_missing_cli_raises(monkeypatch):
         ClaudeCodeClient(runner=Recorder()).call(ModelRole.FEEDBACK, "s", ["u"])
 
 
-def test_large_system_prompt_goes_through_a_file():
+def test_system_prompt_always_goes_through_a_file():
+    # Windows caps the whole command line at ~32K chars; a 40K prompt inline failed with WinError 206.
     rec = Recorder()
-    big = "x" * (claude_code._MAX_INLINE_SYSTEM_CHARS + 10)
+    big = "x" * 40_000
     ClaudeCodeClient(runner=rec).call(ModelRole.FEEDBACK, big, ["u"])
     call = rec.calls[0]
     assert "--system-prompt" not in call["argv"]
+    assert sum(len(a) for a in call["argv"]) < 30_000
     path = _flag(call["argv"], "--system-prompt-file")
     assert os.path.dirname(path) == call["cwd"]
     assert call["files"]["system_prompt.txt"] == big
@@ -166,7 +168,7 @@ def test_runs_in_an_empty_temp_dir_without_api_credentials(monkeypatch):
     rec = Recorder()
     ClaudeCodeClient(runner=rec).call(ModelRole.FEEDBACK, "s", ["u"])
     call = rec.calls[0]
-    assert call["files"] == {}
+    assert call["files"] == {"system_prompt.txt": "s"}  # nothing else: no CLAUDE.md or .claude/ settings
     assert not os.path.exists(call["cwd"])  # removed after the call
     env = call["env"]
     assert "ANTHROPIC_API_KEY" not in env and "CLAUDECODE" not in env and "CLAUDE_CODE_SESSION_ID" not in env

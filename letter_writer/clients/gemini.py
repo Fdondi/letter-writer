@@ -5,6 +5,9 @@ from typing import Any, List, Tuple, cast, Dict, Optional
 import typer
 from langsmith import traceable
 
+from functools import partial
+
+from . import batch_api
 from .base import BaseClient, ModelRole, merge_system_cache_prefix_into_system
 from .llm_errors import reraise_if_insufficient_credits
 from .model_override import apply_model_override_thinking
@@ -50,7 +53,9 @@ class GeminiClient(BaseClient):
             raise ImportError(
                 "Gemini client requires the 'google-genai' package. Install it to use Gemini models."
             )
-        self.client = genai.Client()
+        # v1beta: on the SDK's default (v1) gemini-2.5-flash-lite rejects any system instruction
+        # ("Developer instruction is not enabled for api version v1"); newer models take both.
+        self.client = genai.Client(http_options=types.HttpOptions(api_version="v1beta"))
 
     def _get_gemini_pricing(self, model_name: str) -> dict:
         """
@@ -220,7 +225,12 @@ class GeminiClient(BaseClient):
                 # on the Developer API; response_json_schema passes JSON Schema through.
                 cfg["response_mime_type"] = "application/json"
                 cfg["response_json_schema"] = _strip_unsupported_schema_keys(schema)
-            response = self.client.models.generate_content(
+            send = (
+                partial(batch_api.gemini_generate, self.client)
+                if batch_api.batch_request()
+                else self.client.models.generate_content
+            )
+            response = send(
                 model=model_name,
                 config=types.GenerateContentConfig(**cfg),
                 contents=validated_messages,

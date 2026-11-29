@@ -169,7 +169,7 @@ private fun AppShell(graph: AppGraph, user: SignedInUser) {
         val alreadyOpen = graph.batchFlow.store.current()?.opportunityId == job.id
         graph.batchFlow.openOpportunity(job, reload)
         graph.mode.value = WorkMode.BATCH
-        stage = JobStage.of(job.status)
+        stage = JobStage.of(job)
         // The paragraph review on the Final tab shows the questions next to the text they are about.
         if (!alreadyOpen || reload) batchTab = WriteTab.FINAL
         destination = Destination.WRITE

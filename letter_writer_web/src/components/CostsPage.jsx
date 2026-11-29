@@ -153,7 +153,8 @@ export default function CostsPage() {
       mistral: "Mistral",
       grok: "xAI Grok",
       deepseek: "DeepSeek",
-      claude_code: "Claude Code (subscription)",
+      claude_code: "Anthropic [Code] (subscription)",
+      cursor: "Grok [Cursor] (subscription)",
       google_translate: "Google Translate"
     };
     return names[vendor] || vendor;

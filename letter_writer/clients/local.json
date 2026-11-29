@@ -17,10 +17,20 @@
     "autocomplete": "local-model",
     "autocomplete_plan": "local-model"
   },
+  "load": {
+    "_comment": "When LM Studio has no model loaded, `lms load` the first of try_models that loads (a model picked in the UI instead), only if the GPU is idle (< gpu_busy_pct %) and its VRAM free (<= gpu_max_used_mib used): Salad has priority. idle_ttl_s unloads it again.",
+    "try_models": ["gemma-4-26b-a4b-it", "google/gemma-4-e4b"],
+    "idle_ttl_s": 900,
+    "gpu_busy_pct": 30,
+    "gpu_max_used_mib": 3072
+  },
   "models": {
     "local-model": {
       "input": 0.0,
-      "output": 0.0
-    }
+      "output": 0.0,
+      "price_note": "Whatever LM Studio has loaded (else load.try_models)"
+    },
+    "gemma-4-26b-a4b-it": { "input": 0.0, "output": 0.0 },
+    "google/gemma-4-e4b": { "input": 0.0, "output": 0.0 }
   }
 }

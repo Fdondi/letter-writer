@@ -1,3 +1,4 @@
+from . import batch_api
 from .base import BaseClient, ModelRole, matching_model_entry, merge_system_cache_prefix_into_system
 from .llm_errors import response_indicates_insufficient_credits, reraise_if_insufficient_credits
 from .model_override import apply_model_override_thinking
@@ -141,9 +142,10 @@ class OpenAIClient(BaseClient):
             request_kwargs["prompt_cache_key"] = routing_key
 
         try:
-            response = self.client.chat.completions.create(
-                **request_kwargs,
-            )
+            if batch_api.batch_request():
+                response = batch_api.openai_create(self.client, request_kwargs)
+            else:
+                response = self.client.chat.completions.create(**request_kwargs)
         except Exception as e:
             self._record_llm_io(
                 model=model,

@@ -1,7 +1,7 @@
 import React from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import OpportunitiesPage, { tabForStatus } from "../OpportunitiesPage";
+import OpportunitiesPage, { errorReason, READY_SECTIONS, tabForStatus } from "../OpportunitiesPage";
 import { fetchWithHeartbeat } from "../../utils/apiHelpers";
 import { markOpportunityDone } from "../../utils/opportunityCache";
 
@@ -28,7 +28,11 @@ const JOBS = [
     company: "Epsilon AG",
     vendors_done: ["claude_code", "openai"],
     vendors_failed: { gemini: "limit" },
-    input_needed_count: 3,
+    input_needed_count: 2,
+    input_needed: [
+      { id: "q1", vendor: "openai", category: "accuracy", observation: "The migration result is missing.", user_instructions: "Say what the migration achieved, or skip.", quote: "I led the migration." },
+      { id: "q2", vendor: "claude_code", category: "goal_fit", observation: "The goal is vague.", user_instructions: "", quote: "I want to grow." },
+    ],
     fit_summary: { matched: ["C++", "CUDA"], gaps: ["Rust"] },
   },
   { id: "s1", status: "skipped", title: "Skipped Engineer", skip_reason: "Location" },
@@ -56,6 +60,7 @@ const JOBS = [
     fit_score: 2.5,
     archive_reason: "Not drafted within 3 days.",
     archived_at: "2026-10-20T10:00:00+00:00",
+    vendors_failed: { mistral: "RuntimeError: Draft letter generation failed after 2 attempts: [ThinkChunk(thinking=[TextChunk(text='The user wants')])]" },
   },
   {
     id: "ap1",
@@ -71,11 +76,16 @@ function mockList(jobs = JOBS) {
   global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ opportunities: jobs }) }));
 }
 
+let clipboardWrite;
+
 beforeEach(() => {
   sessionStorage.clear();
   mockList();
   fetchWithHeartbeat.mockReset();
   fetchWithHeartbeat.mockResolvedValue({ data: { status: "ok", message: "Done." } });
+  // jsdom ships its own navigator.clipboard; replace its writeText with a mock we can assert on.
+  clipboardWrite = jest.fn(() => Promise.resolve());
+  navigator.clipboard.writeText = clipboardWrite;
 });
 
 test("tabs count jobs by status and open on the first tab with work", async () => {
@@ -96,12 +106,86 @@ test("tabs count jobs by status and open on the first tab with work", async () =
 test("vendor errors across jobs show as one banner with a counter at the top, not per error", async () => {
   const user = userEvent.setup();
   render(<OpportunitiesPage />);
-  // f1 has one failed vendor, r1 another: still a single banner with the total count.
+  // f1 has one failed vendor, r1 another: still a single banner with the total count. The archived
+  // ar1's error stays on its card, out of the banner.
   const banners = await screen.findAllByTestId("vendor-error-banner");
   expect(banners).toHaveLength(1);
   expect(banners[0]).toHaveTextContent("2 vendor errors across 2 jobs");
   await user.click(screen.getByRole("button", { name: "Dismiss vendor error summary" }));
   expect(screen.queryByTestId("vendor-error-banner")).not.toBeInTheDocument();
+});
+
+test("errorReason keeps the reason and drops the exception class and dumps", () => {
+  expect(errorReason(JOBS.find((j) => j.id === "ar1").vendors_failed.mistral)).toBe("Draft letter generation failed after 2 attempts");
+  expect(errorReason("FileNotFoundError: [WinError 206] The filename or extension is too long")).toBe(
+    "[WinError 206] The filename or extension is too long",
+  );
+  expect(errorReason("RuntimeError: Gemini generate_content failed: 404 NOT_FOUND. {'error': {'code': 404}}")).toBe(
+    "Gemini generate_content failed: 404 NOT_FOUND.",
+  );
+  expect(errorReason("CursorError: cursor-agent exited with 1: ⚠ Workspace Trust Required\n\n  Cursor Agent can execute code")).toBe(
+    "cursor-agent exited with 1: ⚠ Workspace Trust Required",
+  );
+  expect(errorReason("boom")).toBe("boom");
+});
+
+test("a settled job still shows its vendor error: the reason first, the whole error in a popup", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  await user.click(screen.getByRole("tab", { name: /Archived/ }));
+  const card = screen.getByTestId("opportunity-ar1");
+  expect(within(card).getByText("mistral failed")).toBeInTheDocument();
+  expect(within(card).getByText("Draft letter generation failed after 2 attempts")).toBeInTheDocument();
+  expect(within(card).queryByText(/ThinkChunk/)).not.toBeInTheDocument();
+  await user.click(within(card).getByRole("button", { name: "Details" }));
+  expect(screen.getByRole("dialog", { name: "mistral failed" })).toHaveTextContent("ThinkChunk(thinking=");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("clicking a vendor error copies the full error; the Details popup copies it too", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  await user.click(screen.getByRole("tab", { name: /Archived/ }));
+  const card = screen.getByTestId("opportunity-ar1");
+  const full = JOBS.find((j) => j.id === "ar1").vendors_failed.mistral;
+
+  // The short reason on the card copies the whole error on click.
+  await user.click(within(card).getByRole("button", { name: "Draft letter generation failed after 2 attempts" }));
+  expect(clipboardWrite).toHaveBeenCalledWith(full);
+  expect(within(card).getByText("copied")).toBeInTheDocument();
+
+  // The popup's Copy button (and its text) copies it as well.
+  await user.click(within(card).getByRole("button", { name: "Details" }));
+  const dialog = screen.getByRole("dialog", { name: "mistral failed" });
+  await user.click(within(dialog).getByRole("button", { name: "Copy" }));
+  expect(clipboardWrite).toHaveBeenCalledTimes(2);
+  expect(clipboardWrite).toHaveBeenLastCalledWith(full);
+  expect(within(dialog).getByRole("button", { name: "Copied!" })).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+});
+
+test("the questions chip expands to list the open questions the drafts ask", async () => {
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await screen.findByText("Proposed Engineer");
+  await user.click(screen.getByRole("tab", { name: /Ready/ }));
+  const card = screen.getByTestId("opportunity-r1");
+  const chip = within(card).getByRole("button", { name: /2 questions for you/ });
+  expect(within(card).queryByText("Say what the migration achieved, or skip.")).not.toBeInTheDocument();
+
+  await user.click(chip);
+  expect(within(card).getByText("Say what the migration achieved, or skip.")).toBeInTheDocument();
+  expect(within(card).getByText("The migration result is missing.")).toBeInTheDocument();
+  expect(within(card).getByText(/I led the migration\./)).toBeInTheDocument();
+  expect(within(card).getByText("openai · accuracy")).toBeInTheDocument();
+  // An item without a question falls back to its observation.
+  expect(within(card).getByText("The goal is vague.")).toBeInTheDocument();
+
+  await user.click(chip);
+  expect(within(card).queryByText("Say what the migration achieved, or skip.")).not.toBeInTheDocument();
 });
 
 test("no vendor errors, no banner", async () => {
@@ -134,9 +218,9 @@ test("each tab renders its jobs and actions", async () => {
 
   await user.click(screen.getByRole("tab", { name: /Ready/ }));
   const ready = screen.getByTestId("opportunity-r1");
-  expect(within(ready).getByText("Claude Code")).toBeInTheDocument();
+  expect(within(ready).getByText("Anthropic [Code]")).toBeInTheDocument();
   expect(within(ready).getByText("gemini failed")).toBeInTheDocument();
-  expect(within(ready).getByText("3 questions for you")).toBeInTheDocument();
+  expect(within(ready).getByText("2 questions for you")).toBeInTheDocument();
   expect(within(ready).getByText("gap: Rust")).toBeInTheDocument();
   expect(within(ready).getByRole("button", { name: "Craft letter" })).toBeInTheDocument();
 
@@ -390,6 +474,33 @@ test("tabForStatus", () => {
   expect(tabForStatus("applied")).toBe("applied");
   expect(tabForStatus("skipped")).toBe("skipped");
   expect(tabForStatus("unknown")).toBe("proposed");
+  // A ready job with a letter still out at a batch API stays in the ready tab (its section there).
+  expect(tabForStatus("ready")).toBe("ready");
+  expect(tabForStatus("ready", { vendors_pending: ["openai"] })).toBe("ready");
+  expect(tabForStatus("ready", { vendors_pending: [] })).toBe("ready");
+});
+
+test("the ready tab splits its jobs into Ready and Partially ready sections", async () => {
+  mockList([
+    { id: "r1", status: "ready", title: "Ready Engineer", vendors_done: ["openai", "gemini", "claude_code"] },
+    { id: "r2", status: "ready", title: "Partial Engineer", vendors_done: ["openai", "gemini", "claude_code"], vendors_pending: ["mistral"] },
+  ]);
+  const user = userEvent.setup();
+  render(<OpportunitiesPage />);
+  await user.click(await screen.findByRole("tab", { name: "Ready (2)" }));
+
+  const readySection = screen.getByTestId("ready-section-ready");
+  expect(within(readySection).getByRole("heading", { name: "Ready (1)" })).toBeInTheDocument();
+  expect(within(readySection).getByTestId("opportunity-r1")).toBeInTheDocument();
+  expect(within(readySection).queryByTestId("opportunity-r2")).not.toBeInTheDocument();
+
+  const partialSection = screen.getByTestId("ready-section-partially_ready");
+  expect(within(partialSection).getByRole("heading", { name: "Partially ready (1)" })).toBeInTheDocument();
+  expect(within(partialSection).getByTestId("opportunity-r2")).toBeInTheDocument();
+  expect(within(partialSection).getByText("mistral letter coming")).toBeInTheDocument();
+
+  // The sections describe the ready tab: both jobs are tab members.
+  expect(READY_SECTIONS.every((s) => s.match({ vendors_pending: [] }) !== s.match({ vendors_pending: ["openai"] }))).toBe(true);
 });
 
 test("the rated tab shows the fit score and saves a user rating", async () => {

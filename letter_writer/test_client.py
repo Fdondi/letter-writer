@@ -206,6 +206,9 @@ def test_client_factory(monkeypatch):
     for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         if not os.getenv(key):
             monkeypatch.setenv(key, "test-key-not-used")
+    # Without the harness CLIs (as in the backend container) Anthropic and Grok are their APIs.
+    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: None)
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: None)
     openai_client = get_client(ModelVendor.OPENAI)
     assert type(openai_client).__name__ == "OpenAIClient"
     
@@ -224,3 +227,10 @@ def test_client_factory(monkeypatch):
     if os.getenv("XAI_API_KEY"):
         grok_client = get_client(ModelVendor.GROK)
         assert type(grok_client).__name__ == "GrokClient"
+
+
+def test_a_model_we_have_through_a_harness_never_goes_through_its_api(monkeypatch):
+    monkeypatch.setattr("letter_writer.clients.claude_code.claude_binary", lambda: "/usr/bin/claude")
+    monkeypatch.setattr("letter_writer.clients.cursor.cursor_binary", lambda: "/usr/bin/cursor-agent")
+    assert type(get_client(ModelVendor.ANTHROPIC)).__name__ == "ClaudeCodeClient"
+    assert type(get_client(ModelVendor.GROK)).__name__ == "CursorClient"

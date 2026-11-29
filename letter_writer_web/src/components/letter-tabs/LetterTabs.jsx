@@ -6,6 +6,7 @@ import LetterAssemblyPane from "./LetterAssemblyPane";
 import VendorColumnPane from "./VendorColumnPane";
 import ExpandedVendorColumn from "./ExpandedVendorColumn";
 import { countCompetenceOccurrences } from "./countCompetenceOccurrences";
+import { vendorLabel } from "../../utils/vendorLabels";
 
 export default function LetterTabs({
   vendorsList,
@@ -23,6 +24,7 @@ export default function LetterTabs({
   savingFinal = false,
   vendorFeedback = {},
   setVendorFeedback = () => {},
+  inputQuestions = [],
   refineSamples = {},
   vendorDraftParagraphs,
   selectedKeyTerm: selectedKeyTermProp,
@@ -116,6 +118,16 @@ export default function LetterTabs({
     setSwapDraftForFinal((prev) => ({ ...prev, [vendorKey]: !prev[vendorKey] }));
   };
 
+  // The drafts' open questions, grouped per vendor column (anchored to a paragraph by quote).
+  const questionsByVendor = React.useMemo(() => {
+    const map = {};
+    for (const q of inputQuestions || []) {
+      if (!q || !q.vendor) continue;
+      (map[q.vendor] = map[q.vendor] || []).push(q);
+    }
+    return map;
+  }, [inputQuestions]);
+
   const vendorKeys = Object.keys(vendorParagraphs);
   const visibleVendors = vendorKeys.filter((v) => !collapsed.includes(v));
   const collapsedVendors = vendorKeys.filter((v) => collapsed.includes(v));
@@ -150,6 +162,7 @@ export default function LetterTabs({
     columnWidth,
     minColumnWidth,
     onAssemblyTextChange: handleAssemblyTextChange,
+    inputQuestions,
   };
 
   return (
@@ -211,6 +224,7 @@ export default function LetterTabs({
                   <ExpandedVendorColumn
                     vendor={expandedVendor}
                     displayParagraphs={paragraphsForVendorColumn(expandedVendor)}
+                    questions={questionsByVendor[expandedVendor] || []}
                     vendorColors={vendorColors}
                     vendorCosts={vendorCosts}
                     vendorRefineCosts={vendorRefineCosts}
@@ -254,7 +268,7 @@ export default function LetterTabs({
             <option value="">Restore collapsed...</option>
             {collapsedVendors.map((v) => (
               <option key={v} value={v}>
-                {v}
+                {vendorLabel(v)}
               </option>
             ))}
           </select>
@@ -284,6 +298,7 @@ export default function LetterTabs({
               vendorFeedback={vendorFeedback}
               setVendorFeedback={setVendorFeedback}
               displayParagraphs={paragraphsForVendorColumn(v)}
+              questions={questionsByVendor[v] || []}
               swapDraftActive={Boolean(swapDraftForFinal[v])}
               hasDraftParagraphs={Boolean(vendorDraftParagraphs?.[v]?.length)}
               onToggleDraftSource={() => toggleVendorDraftSource(v)}

@@ -238,7 +238,10 @@ describe("pages render smoke (build gate)", () => {
       slot: "batch",
       assert: async () => {
         expect(await screen.findByText("Senior Engineer")).toBeInTheDocument();
-        expect(screen.getByRole("heading", { name: "Ready (1)" })).toBeInTheDocument();
+        // The page heading and, within it, the Ready tab's sections (Ready / Partially ready).
+        expect(screen.getByRole("heading", { level: 2, name: "Ready (1)" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 3, name: "Ready (1)" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 3, name: "Partially ready (0)" })).toBeInTheDocument();
         expect(screen.queryByRole("tab")).not.toBeInTheDocument();
       },
     },
@@ -248,7 +251,7 @@ describe("pages render smoke (build gate)", () => {
       slot: "batch",
       assert: async () => {
         expect(await screen.findByText("Senior Engineer")).toBeInTheDocument();
-        expect(screen.getByRole("heading", { name: "Ready (1)" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 2, name: "Ready (1)" })).toBeInTheDocument();
       },
     },
     {

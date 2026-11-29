@@ -27,7 +27,7 @@
       "output": 10.00,
       "search": 14.00,
       "input_cached_mult": 0.05,
-      "price_note": "Promotional through 2026-11-30; $4.00 input / $20.00 output from 2026-12-01"
+      "price_note": "Pro tier; same price as Argon and ranked well above it (BenchLM 2026-11). Promotional through 2026-11-30; $4.00 input / $20.00 output from 2026-12-01"
     },
     "gemini-4-argon": {
       "input": 2.00,
@@ -64,7 +64,8 @@
         "high": 18.00
       },
       "search": 14.00,
-      "superseded_by": "gemini-4-carbon"
+      "superseded_by": "gemini-4-carbon",
+      "price_note": "Retired from the API (404); kept for past cost records. Replaced by gemini-4-carbon"
     },
     "gemini-3-flash-preview": {
       "input": 0.50,

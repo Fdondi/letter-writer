@@ -202,6 +202,8 @@ export function JobSessionProvider({ children }) {
 
   // Vendor feedback
   const [vendorFeedback, setVendorFeedback] = useState({});
+  // Open questions the restored drafts ask the user (INPUT_NEEDED feedback), shown on assembly
+  const [inputQuestions, setInputQuestions] = useState([]);
 
   // Flow restore payloads (reload / backup restore)
   const [pendingVendorRestore, setPendingVendorRestore] = useState(null);
@@ -465,6 +467,7 @@ export function JobSessionProvider({ children }) {
     if (result.vendor) setPendingVendorRestore(result.vendor);
     if (result.agentic) setPendingAgenticRestore(result.agentic);
     if (result.paragraph) setPendingParagraphRestore(result.paragraph);
+    setInputQuestions(Array.isArray(result.inputQuestions) ? result.inputQuestions : []);
     const names = Array.isArray(result.vendorNames) ? result.vendorNames : [];
     if (!names.length) return;
     setVendors((prev) => {
@@ -609,6 +612,7 @@ export function JobSessionProvider({ children }) {
     setDocumentId(null);
     setDocumentSaveNotice(null);
     setVendorFeedback({});
+    setInputQuestions([]);
     setPendingVendorRestore(null);
     setPendingAgenticRestore(null);
     setPendingParagraphRestore(null);
@@ -1269,6 +1273,8 @@ export function JobSessionProvider({ children }) {
     canScrollCompetencesDown, setCanScrollCompetencesDown,
     // Vendor feedback
     vendorFeedback, setVendorFeedback,
+    // Open questions from the restored drafts (assembly page)
+    inputQuestions, setInputQuestions,
     // Restore
     pendingVendorRestore,
     pendingAgenticRestore,

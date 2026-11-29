@@ -1,10 +1,13 @@
 import React from "react";
 import Paragraph from "../Paragraph";
 import FeedbackForm from "./FeedbackForm";
+import { ParagraphQuestions, VendorQuestionsSection, splitQuestionsByParagraph } from "./VendorQuestions";
+import { vendorLabel } from "../../utils/vendorLabels";
 
 export default function ExpandedVendorColumn({
   vendor,
   displayParagraphs,
+  questions = [],
   vendorColors,
   vendorCosts,
   vendorRefineCosts,
@@ -23,6 +26,11 @@ export default function ExpandedVendorColumn({
   refineSampleTooltip,
   refineRefsText,
 }) {
+  // Questions quoting a line anchor to that paragraph; the rest are whole-letter (bottom section).
+  const { byParagraph, whole } = React.useMemo(
+    () => splitQuestionsByParagraph(displayParagraphs, questions),
+    [displayParagraphs, questions]
+  );
   return (
     <div style={{ width: "100%", minWidth: 0, display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
@@ -39,7 +47,7 @@ export default function ExpandedVendorColumn({
         }}
       >
         <span style={{ fontWeight: 600 }} title={refineSampleTooltip(vendor) || ""}>
-          {vendor}
+          {vendorLabel(vendor)}
           {swapDraftActive && (
             <span style={{ fontWeight: 500, fontSize: 11, marginLeft: 8, opacity: 0.95 }}>(initial draft)</span>
           )}
@@ -130,17 +138,19 @@ export default function ExpandedVendorColumn({
           </div>
         ) : (
           (displayParagraphs || []).map((p, i) => (
-            <Paragraph
-              key={p.id}
-              paragraph={p}
-              index={i}
-              moveParagraph={() => {}}
-              color={vendorColors?.[vendor]}
-              editable={false}
-              languages={languageOptions}
-              keyTerms={requirements}
-              selectedKeyTerm={selectedKeyTerm}
-            />
+            <React.Fragment key={p.id}>
+              <Paragraph
+                paragraph={p}
+                index={i}
+                moveParagraph={() => {}}
+                color={vendorColors?.[vendor]}
+                editable={false}
+                languages={languageOptions}
+                keyTerms={requirements}
+                selectedKeyTerm={selectedKeyTerm}
+              />
+              <ParagraphQuestions questions={byParagraph.get(p.id)} />
+            </React.Fragment>
           ))
         )}
       </div>
@@ -154,6 +164,7 @@ export default function ExpandedVendorColumn({
           }));
         }}
       />
+      <VendorQuestionsSection questions={whole} />
     </div>
   );
 }

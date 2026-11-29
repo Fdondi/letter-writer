@@ -64,6 +64,34 @@ RECAPTURABLE = frozenset({PROPOSED, APPROVED, SKIPPED, CAPTURED, RATED, FAILED, 
 # Status order for "never downgrade" when a proposal is seen again.
 _STATUS_RANK = {s: i for i, s in enumerate(STATUSES)}
 
+# Feedback categories the desktop's drafts are checked against (batch re-exports this).
+FEEDBACK_CATEGORIES = ("instruction", "accuracy", "precision", "company_fit", "goal_fit", "user_fit", "human")
+
+
+def input_needed_items(vendors: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The open questions for the user across vendors: feedback items in INPUT_NEEDED, each tagged
+    with its vendor and category. The batch stores them on the job as ``input_needed`` when it
+    finishes drafting; the web lists them behind the "questions for you" chip and shows them on
+    the letter's assembly page."""
+    out: List[Dict[str, Any]] = []
+    for vendor, state in (vendors or {}).items():
+        feedback = (state or {}).get("feedback") or {}
+        for cat in FEEDBACK_CATEGORIES:
+            for item in feedback.get(cat) or []:
+                if isinstance(item, dict) and str(item.get("status", "")).upper() == "INPUT_NEEDED":
+                    out.append(
+                        {
+                            "id": str(item.get("id") or f"{vendor}-{cat}-{len(out)}"),
+                            "vendor": str(vendor),
+                            "category": str(cat),
+                            "observation": str(item.get("observation") or ""),
+                            "user_instructions": str(item.get("user_instructions") or ""),
+                            "quote": str(item.get("quote") or ""),
+                            "matched_text": str(item.get("matched_text") or ""),
+                        }
+                    )
+    return out
+
 
 class TransitionError(Exception):
     """The opportunity is not in a state that allows the requested move."""
@@ -713,8 +741,10 @@ class OpportunityStore:
         return run(self.db.transaction())
 
     def finish_drafting(self, opp_id: str, owner: str, to_state: str, fields: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """End ``owner``'s lease, moving the job to ``ready`` or ``failed`` (or back to ``captured``)."""
-        if to_state not in ALLOWED_TRANSITIONS[DRAFTING]:
+        """End ``owner``'s lease, moving the job to ``ready`` or ``failed`` (or back to ``captured``).
+        ``drafting`` keeps the job there without a lease: letters are still out at the vendors'
+        batch APIs, and the next wake reclaims the job to collect them."""
+        if to_state not in ALLOWED_TRANSITIONS[DRAFTING] and to_state != DRAFTING:
             raise TransitionError(f"Drafting cannot end in '{to_state}'")
         ref = self._ref(opp_id)
 
@@ -727,7 +757,9 @@ class OpportunityStore:
             if data.get("status") != DRAFTING or (data.get("lease") or {}).get("owner") != owner:
                 raise TransitionError(f"Opportunity {opp_id} is no longer leased to {owner}")
             update = dict(fields or {})
-            update.update({"status": to_state, "lease": None, "progress": None, "updated_at": _now()})
+            update.update({"status": to_state, "lease": None, "updated_at": _now()})
+            if to_state != DRAFTING:
+                update["progress"] = None
             tx.update(ref, update)
 
         run(self.db.transaction())

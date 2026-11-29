@@ -181,7 +181,9 @@ def persona_read(
     record: the prompts, each reply with its per-anchor similarities and rating distribution (pmf
     over 1..5), and the averages."""
     if embed is None:
-        from .quote_span import _default_embed_fn as embed
+        from .quote_span import _default_embed_fn
+
+        embed = _default_embed_fn
     personas = personas or reader_personas(meta)
     prompt = reader_prompt(letter, job_text, question)
     asks = [p for p in personas for _ in range(samples)]
@@ -190,9 +192,9 @@ def persona_read(
     anchors = [a for s in ANCHOR_SETS for a in s]
     vectors = embed(anchors + replies)
     anchor_vecs, reply_vecs = vectors[: len(anchors)], vectors[len(anchors) :]
-    readers = []
+    readers: List[Dict[str, Any]] = []
     for i, persona in enumerate(personas):
-        rows = []
+        rows: List[Dict[str, Any]] = []
         for k in range(i * samples, (i + 1) * samples):
             sims = [[_cosine(reply_vecs[k], anchor_vecs[s * 5 + r]) for r in range(5)] for s in range(len(ANCHOR_SETS))]
             pmf = _average([ssr_pmf(x) for x in sims])

@@ -6,6 +6,7 @@ import LanguageSelector from "../LanguageSelector";
 import { ItemTypes } from "../../constants";
 import { normalizeForMatch } from "../../utils/textMatch";
 import { translateText } from "../../utils/translate";
+import { vendorLabel } from "../../utils/vendorLabels";
 import SaveAndCopyButton, {
   SaveCopyErrorBanner,
   useSaveAndCopy,
@@ -58,6 +59,7 @@ export default function LetterAssemblyPane({
   onClose,
   useOverlayWidth = false,
   onAssemblyTextChange,
+  inputQuestions = [],
 }) {
   const [translationStates, setTranslationStates] = useState({});
   const [translateAllViewLanguage, setTranslateAllViewLanguage] = useState("source");
@@ -546,6 +548,42 @@ export default function LetterAssemblyPane({
           />
         </div>
       </div>
+      {inputQuestions.length > 0 && (
+        <details
+          data-testid="input-questions"
+          style={{
+            margin: "8px 8px 0",
+            padding: "8px 10px",
+            border: "1px solid var(--warning-border, #d97706)",
+            background: "var(--warning-bg, #fffbeb)",
+            color: "var(--text-color)",
+            borderRadius: 4,
+            fontSize: 13,
+            flexShrink: 0,
+          }}
+        >
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+            {inputQuestions.length} question{inputQuestions.length === 1 ? "" : "s"} for you
+          </summary>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            {inputQuestions.map((q) => (
+              <li key={q.id} style={{ marginBottom: 6 }}>
+                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                  {vendorLabel(q.vendor)}
+                  {q.category ? ` · ${q.category}` : ""}
+                </span>
+                <div>{q.user_instructions || q.observation || "—"}</div>
+                {q.user_instructions && q.observation && <div style={{ opacity: 0.8 }}>{q.observation}</div>}
+                {q.quote && (
+                  <div style={{ opacity: 0.75, fontStyle: "italic", marginTop: 2 }}>
+                    “{q.quote}”
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       <SaveCopyErrorBanner message={saveCopy.saveError || columnError} />
       <div
         ref={(node) => {
