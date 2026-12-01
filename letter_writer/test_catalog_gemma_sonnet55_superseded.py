@@ -39,6 +39,7 @@ _EXPECTED_SUPERSEDED = {
     "grok-4.20-0309-non-reasoning": "grok-4.3",
     "grok-4.20-0309-reasoning": "grok-4.3",
     "gemini-3.5-flash": "gemini-3.8-flash",
+    "gemini-3.1-pro-preview": "gemini-4-carbon",
 }
 
 # Successor costs more on at least one rate, so the older model stays top level.
@@ -57,6 +58,8 @@ _STAYS_TOP_LEVEL = (
     "gemini-2.5-flash",
     "gemini-2.5-pro",
     "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
     "mistral-medium-3-5",
     "mistral-large-latest",
     "mistral-small-latest",

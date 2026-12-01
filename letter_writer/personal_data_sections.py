@@ -7,7 +7,7 @@ from letter_writer.clients.base import ModelVendor, normalize_config_vendor_key
 logger = logging.getLogger(__name__)
 
 # Default background research models - used when user has not configured any
-DEFAULT_BACKGROUND_MODELS = ["gemini/gemini-3-flash-preview"]
+DEFAULT_BACKGROUND_MODELS = ["gemini/gemini-4-hydrogen"]
 
 # Valid vendor prefixes for model IDs (must match ModelVendor enum values)
 VALID_VENDOR_KEYS: Set[str] = {v.value for v in ModelVendor}

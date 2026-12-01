@@ -290,12 +290,44 @@ def generate_letter(
     )
 
 
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+
+
+def _force_split_sentences(block: str, size: int = 5) -> List[str]:
+    """Force-split a block without any line break into groups of ``size`` sentences.
+
+    Some models return the whole letter as one single line; without this the
+    paragraph flow would show one giant block. Blocks with a line break, or
+    with at most ``size`` sentences, are returned unchanged.
+    """
+    if not block:
+        return []
+    if "\n" in block:
+        return [block]
+    sentences = [s for s in _SENTENCE_BOUNDARY.split(block) if s.strip()]
+    if len(sentences) <= size:
+        return [block]
+    return [
+        group
+        for i in range(0, len(sentences), size)
+        if (group := " ".join(sentences[i : i + size]).strip())
+    ]
+
+
 def split_letter_paragraphs(text: str) -> List[str]:
-    """Split on blank lines (same rule as the web ``splitIntoParagraphs``)."""
+    """Split on blank lines (same rule as the web ``splitIntoParagraphs``).
+
+    Blocks without a line break are force-split every 5 sentences.
+    """
     stripped = (text or "").strip()
     if not stripped:
         return []
-    return [p.strip() for p in re.split(r"\n\s*\n", stripped) if p.strip()]
+    out: List[str] = []
+    for p in re.split(r"\n\s*\n", stripped):
+        p = p.strip()
+        if p:
+            out.extend(g for g in _force_split_sentences(p) if g)
+    return out
 
 
 def _paragraph_system(

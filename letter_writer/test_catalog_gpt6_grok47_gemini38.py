@@ -176,7 +176,10 @@ def test_gemini_roles_and_catalog_drop_retired_models():
         assert model not in models
     for model in _role_models(client):
         assert model in models
-    assert client.get_model_for_role(ModelRole.RAG_RANKER) == "gemini-3.8-flash"
+    assert client.get_model_for_role(ModelRole.RAG_RANKER) == "gemini-4-hydrogen"
+    assert client.get_model_for_role(ModelRole.COMPANY_RESEARCH) == "gemini-4-hydrogen"
+    assert client.get_model_for_role(ModelRole.LETTER_DRAFT) == "gemini-4-carbon"
+    assert client.get_model_for_role(ModelRole.EXTRACTION) == "gemini-2.5-flash-lite"
 
 
 def test_gemini_call_sends_thinking_level_and_tracks_cache():

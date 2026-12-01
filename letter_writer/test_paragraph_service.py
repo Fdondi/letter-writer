@@ -27,6 +27,21 @@ def test_split_letter_paragraphs_matches_web_rule():
     assert split_letter_paragraphs("   ") == []
 
 
+def test_split_letter_paragraphs_force_splits_long_single_line_blocks():
+    # One single-line block with 12 sentences -> groups of 5, 5, 2
+    text = " ".join(f"S{i}." for i in range(1, 13))
+    assert split_letter_paragraphs(text) == [
+        " ".join(f"S{i}." for i in range(1, 6)),
+        " ".join(f"S{i}." for i in range(6, 11)),
+        " ".join(f"S{i}." for i in range(11, 13)),
+    ]
+    # A single-line block with at most 5 sentences stays whole
+    assert split_letter_paragraphs("One. Two. Three.") == ["One. Two. Three."]
+    # A block that does contain a line break is not force-split, even when long
+    long_line = " ".join(f"S{i}." for i in range(1, 8))
+    assert split_letter_paragraphs(f"{long_line}\nstill same para.") == [f"{long_line}\nstill same para."]
+
+
 def test_filter_items_to_focus_keeps_overlap_and_flags_unanchored():
     items = [
         {"id": "in", "span_start": 12, "span_end": 20},

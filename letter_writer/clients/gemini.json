@@ -10,18 +10,38 @@
     "feedback":         { "model": "gemini-3.1-flash-lite",  "thinking_level": "Low" },
     "feedback_review":  { "model": "gemini-2.5-flash-lite", "thinking_level": null },
     "feedback_context": { "model": "gemini-2.5-flash-lite", "thinking_level": null },
-    "rag_ranker":       { "model": "gemini-3.8-flash",         "thinking_level": "Medium" },
-    "company_research": { "model": "gemini-3.8-flash",         "thinking_level": "Medium" },
-    "letter_plan":      { "model": "gemini-3.1-pro-preview",   "thinking_level": "High" },
-    "letter_draft":     { "model": "gemini-3.1-pro-preview",   "thinking_level": "High" },
-    "paragraph":        { "model": "gemini-3.1-pro-preview",   "thinking_level": "High" },
-    "letter_refine":    { "model": "gemini-3.1-pro-preview",   "thinking_level": "High" },
+    "rag_ranker":       { "model": "gemini-4-hydrogen",        "thinking_level": "Medium" },
+    "company_research": { "model": "gemini-4-hydrogen",        "thinking_level": "Medium" },
+    "letter_plan":      { "model": "gemini-4-carbon",          "thinking_level": "High" },
+    "letter_draft":     { "model": "gemini-4-carbon",          "thinking_level": "High" },
+    "paragraph":        { "model": "gemini-4-carbon",          "thinking_level": "High" },
+    "letter_refine":    { "model": "gemini-4-carbon",          "thinking_level": "High" },
     "agentic":          { "model": "gemini-2.5-flash-lite", "thinking_level": null },
     "autocomplete":         { "model": "gemini-2.5-flash-lite", "thinking_level": null },
-    "autocomplete_plan":    { "model": "gemini-3.1-pro-preview", "thinking_level": "High" },
+    "autocomplete_plan":    { "model": "gemini-4-carbon", "thinking_level": "High" },
     "translation":          { "model": "gemini-2.5-flash-lite", "thinking_level": null }
   },
   "models":{
+    "gemini-4-carbon": {
+      "input": 2.00,
+      "output": 10.00,
+      "search": 14.00,
+      "input_cached_mult": 0.05,
+      "price_note": "Promotional through 2026-11-30; $4.00 input / $20.00 output from 2026-12-01"
+    },
+    "gemini-4-argon": {
+      "input": 2.00,
+      "output": 10.00,
+      "search": 14.00,
+      "input_cached_mult": 0.05,
+      "price_note": "Promotional through 2026-11-30; $4.00 input / $20.00 output from 2026-12-01"
+    },
+    "gemini-4-hydrogen": {
+      "input": 1.50,
+      "output": 7.50,
+      "search": 14.00,
+      "input_cached_mult": 0.05
+    },
     "gemini-3.8-flash": {
       "input": 0.75,
       "output": 3.75,
@@ -43,7 +63,8 @@
         "low": 12.00,
         "high": 18.00
       },
-      "search": 14.00
+      "search": 14.00,
+      "superseded_by": "gemini-4-carbon"
     },
     "gemini-3-flash-preview": {
       "input": 0.50,
