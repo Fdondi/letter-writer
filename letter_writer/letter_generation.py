@@ -253,7 +253,7 @@ def generate_letter(
             data = _extract_json_value(last_raw)
             return parse_draft_letter_output(data)
         except (json.JSONDecodeError, TypeError, ValueError) as e:
-            last_error = str(e)
+            last_error = str(e) or repr(e)
             logger.warning(
                 "Draft letter JSON parse failed (attempt %s/%s): %s",
                 attempt,
@@ -262,7 +262,7 @@ def generate_letter(
             )
         except Exception as e:
             reraise_if_insufficient_credits(e)
-            last_error = str(e)
+            last_error = str(e) or repr(e)
             logger.warning(
                 "Draft letter LLM call failed (attempt %s/%s): %s",
                 attempt,
@@ -284,7 +284,7 @@ def generate_letter(
                 )
             ):
                 raise RuntimeError(f"Draft letter generation failed: {last_error}") from e
-    detail = (last_raw or last_error or "").strip()
+    detail = (last_raw or last_error or "").strip() or "no output from the model (empty response)"
     raise RuntimeError(
         f"Draft letter generation failed after {max_retries} attempts: {detail[:500]}"
     )

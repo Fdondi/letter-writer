@@ -119,6 +119,7 @@ class MistralClient(BaseClient):
         
         When using agents API with tools, content can be a list of chunk objects:
         - TextChunk: has .text attribute with the actual text
+        - ThinkChunk: reasoning (type='thinking'), must never reach the user
         - ToolReferenceChunk: metadata about tools used, can be skipped
         """
         if isinstance(content, str):
@@ -127,11 +128,23 @@ class MistralClient(BaseClient):
         if isinstance(content, list):
             text_parts = []
             for chunk in content:
-                # Check if it's a TextChunk (has text attribute)
+                if isinstance(chunk, dict):
+                    # Raw dict chunks: keep only text chunks.
+                    if chunk.get("type") not in (None, "text"):
+                        continue
+                    text = chunk.get("text")
+                    if text:
+                        text_parts.append(str(text))
+                    continue
+                # Skip non-text chunks explicitly: ThinkChunk (reasoning),
+                # ToolReferenceChunk, ReferenceChunk, etc. ThinkChunk carries its
+                # reasoning under .thinking, never under .text, but the explicit
+                # type check keeps this safe if a future SDK adds a text attr.
+                chunk_type = getattr(chunk, "type", None)
+                if chunk_type is not None and chunk_type != "text":
+                    continue
                 if hasattr(chunk, 'text') and chunk.text:
                     text_parts.append(chunk.text)
-                # ToolReferenceChunk and other metadata chunks can be skipped
-                # as they don't contain the actual response text
             # Join text parts directly (LLM has already formatted the text appropriately)
             return "".join(text_parts) if text_parts else ""
         
@@ -174,7 +187,9 @@ class MistralClient(BaseClient):
         content = getattr(msg, "content", None) if msg is not None else None
         if content is None:
             return ""
-        return str(content).strip()
+        # Reasoning models return content as a list of chunks (TextChunk, ThinkChunk);
+        # str() on that list leaks the ThinkChunk repr. Extract plain text only.
+        return self._extract_text_from_chunks(content).strip()
 
     @traceable(run_type="llm", name="Mistral.call")
     def call(

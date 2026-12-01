@@ -319,7 +319,9 @@ describe("pages render smoke (build gate)", () => {
     expect(await screen.findByRole("button", { name: /^Draft Style$/i })).toBeInTheDocument();
 
     expect(renderErrors(consoleErrorSpy)).toHaveLength(0);
-  });
+    // Opens six dialogs in sequence; slower machines (e.g. the alpine build
+    // container) need more than the default 5 s.
+  }, 20000);
 
   it("final assembly LetterTabs renders including SaveAndCopyButton", async () => {
     render(
