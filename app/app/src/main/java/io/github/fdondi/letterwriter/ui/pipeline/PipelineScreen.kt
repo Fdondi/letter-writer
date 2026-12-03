@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,8 @@ import io.github.fdondi.letterwriter.ui.common.formatDollars
 import io.github.fdondi.letterwriter.ui.intake.openInFirefox
 import io.github.fdondi.letterwriter.ui.intake.sendToPipeline
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -95,16 +98,31 @@ sealed interface JobsLoad {
     data class Failed(val message: String) : JobsLoad
 }
 
-/** The signed-in user's pipeline jobs, live from the store; [retry] re-subscribes after a failure. */
+/** Jobs a stage shows at a time; "Show more" adds as many again. */
+const val JOBS_PAGE = 10L
+
+/**
+ * The newest [limit] jobs with [stage]'s statuses, live from the store; [retry] re-subscribes after
+ * a failure. Half ready and Ready share a status, so the caller still filters with `in stage`.
+ */
 @Composable
-fun rememberJobs(graph: AppGraph, sub: String, retry: Int): JobsLoad {
-    val jobsFlow: Flow<JobsLoad> = remember(sub, retry) {
-        graph.opportunities.observe(sub)
+fun rememberJobs(graph: AppGraph, sub: String, stage: JobStage, limit: Long, retry: Int): JobsLoad {
+    val jobsFlow: Flow<JobsLoad> = remember(sub, stage, limit, retry) {
+        graph.opportunities.observe(sub, stage.statuses, limit)
             .map<List<Opportunity>, JobsLoad> { JobsLoad.Loaded(it) }
             .catch { e -> emit(JobsLoad.Failed("Could not load the job pipeline: ${VendorFlowEngine.describe(e)}")) }
     }
     val load by jobsFlow.collectAsState(initial = JobsLoad.Loading)
     return load
+}
+
+/** How many jobs each stage holds, from count queries (about one read per stage, not one per job). */
+suspend fun stageCounts(graph: AppGraph, sub: String): Map<JobStage, Long> = coroutineScope {
+    val store = graph.opportunities
+    val halfReady = async { store.count(sub, JobStage.HALF_READY.statuses, pendingOnly = true) }
+    val counts = JobStage.entries.filter { it != JobStage.HALF_READY }.associateWith { async { store.count(sub, it.statuses) } }
+    val half = halfReady.await()
+    counts.mapValues { (stage, n) -> if (stage == JobStage.READY) n.await() - half else n.await() } + (JobStage.HALF_READY to half)
 }
 
 // Same list as the web app: letter_writer_web/src/components/skipReasons.json, baked in by Gradle.
@@ -147,7 +165,8 @@ fun PipelineScreen(
     val user by graph.auth.user.collectAsState()
     val sub = user?.sub ?: return
     var retry by remember { mutableIntStateOf(0) }
-    val load = rememberJobs(graph, sub, retry)
+    var limit by remember(stage) { mutableLongStateOf(JOBS_PAGE) }
+    val load = rememberJobs(graph, sub, stage, limit, retry)
     val inProgress by graph.batchFlow.jobsInProgress.collectAsState(initial = emptySet())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -258,6 +277,10 @@ fun PipelineScreen(
                             },
                         )
                     }
+                }
+                // A full page means there may be more: older jobs load only when asked for.
+                if (l.jobs.size.toLong() >= limit) {
+                    OutlinedButton(onClick = { limit += JOBS_PAGE }) { Text("Show more") }
                 }
             }
         }

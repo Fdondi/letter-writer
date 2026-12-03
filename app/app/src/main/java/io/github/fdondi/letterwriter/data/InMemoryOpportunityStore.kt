@@ -22,8 +22,11 @@ class InMemoryOpportunityStore(
     private val states = sessions.toMutableMap()
     private val lock = Mutex()
 
-    override fun observe(sub: String): Flow<List<Opportunity>> =
-        docs.map { all -> OpportunityRules.sortForDisplay(all.values.filter { it.userId == sub }) }
+    override fun observe(sub: String, statuses: Set<OpportunityStatus>, limit: Long): Flow<List<Opportunity>> =
+        docs.map { all -> OpportunityRules.sortForDisplay(all.values.filter { it.userId == sub && it.status in statuses }).take(limit.toInt()) }
+
+    override suspend fun count(sub: String, statuses: Set<OpportunityStatus>, pendingOnly: Boolean): Long =
+        docs.value.values.count { it.userId == sub && it.status in statuses && (!pendingOnly || it.vendorsPending.isNotEmpty()) }.toLong()
 
     override suspend fun get(sub: String, id: String): Opportunity? {
         val opp = docs.value[id] ?: return null

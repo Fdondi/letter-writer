@@ -1,0 +1,1 @@
+Write the personalized cover letter as a JSON list of tagged paragraphs.

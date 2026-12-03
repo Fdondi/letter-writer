@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { AddJobForm, TABS, useOpportunities } from "../components/OpportunitiesPage";
+import { AddJobForm, TABS, useOpportunityCounts } from "../components/OpportunitiesPage";
 import { useJobSession } from "../contexts/JobSessionContext";
 import { BATCH_HOME, LIVE, LIVE_HOME, modeOfSlot, reloadInto } from "../utils/workMode";
 
@@ -35,7 +35,7 @@ export default function HomePage() {
   const navigate = useNavigate();
   const location = useLocation();
   const session = useJobSession();
-  const { items, loading, error, load, counts } = useOpportunities();
+  const { inProgress: inProgressJobs, loading, error, load, counts } = useOpportunityCounts();
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState(null);
   const { workSlot, liveSummary, refreshWorkMode, hasUnsavedComposeInput, ensurePhaseSessionReady } = session;
@@ -67,7 +67,7 @@ export default function HomePage() {
     navigate(LIVE_HOME);
   };
 
-  const inProgress = items.filter((o) => o.in_progress && !QUIET_STAGES.has(TABS.find((t) => t.statuses.includes(o.status))?.key));
+  const inProgress = inProgressJobs.filter((o) => !QUIET_STAGES.has(TABS.find((t) => t.statuses.includes(o.status))?.key));
 
   return (
     <div data-testid="home-page" style={{ maxWidth: 720, width: "100%", margin: "0 auto", overflowY: "auto", minHeight: 0 }}>

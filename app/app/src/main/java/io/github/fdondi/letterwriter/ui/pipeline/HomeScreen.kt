@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -55,9 +56,19 @@ fun HomeScreen(
     val user by graph.auth.user.collectAsState()
     val sub = user?.sub ?: return
     var retry by remember { mutableIntStateOf(0) }
-    val load = rememberJobs(graph, sub, retry)
     val live by graph.liveFlow.session.collectAsState()
     val inProgress by graph.batchFlow.jobsInProgress.collectAsState(initial = emptySet())
+    // Counted when the screen opens and on Refresh: counting is cheap, listing every job is not.
+    val load by produceState<HomeLoad>(HomeLoad.Loading, sub, retry, inProgress) {
+        value = try {
+            val open = inProgress.mapNotNull { graph.opportunities.get(sub, it) }.filter { !JobStage.of(it).quiet }
+            HomeLoad.Loaded(stageCounts(graph, sub), open)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            HomeLoad.Failed("Could not load the job pipeline: ${VendorFlowEngine.describe(e)}")
+        }
+    }
     val scope = rememberCoroutineScope()
     var adding by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
@@ -105,17 +116,17 @@ fun HomeScreen(
         ErrorText(error)
         busy?.let { BusyRow(it) }
         when (val l = load) {
-            JobsLoad.Loading -> BusyRow("Loading the job pipeline")
-            is JobsLoad.Failed -> {
+            HomeLoad.Loading -> BusyRow("Loading the job pipeline")
+            is HomeLoad.Failed -> {
                 ErrorText(l.message)
                 TextButton(onClick = { retry++ }) { Text("Try again") }
             }
-            is JobsLoad.Loaded -> {
+            is HomeLoad.Loaded -> {
                 for (stage in JobStage.entries) {
-                    val n = l.jobs.count { it in stage }
-                    StageRow(stage, n, onClick = { onStage(stage) })
+                    StageRow(stage, l.counts[stage] ?: 0L, onClick = { onStage(stage) })
                 }
-                val open = l.jobs.filter { it.id in inProgress && !JobStage.of(it).quiet }
+                TextButton(onClick = { retry++ }) { Text("Refresh") }
+                val open = l.open
                 if (open.isNotEmpty()) {
                     Text("Letters in progress", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
                     for (job in open) {
@@ -141,14 +152,22 @@ fun HomeScreen(
                 adding = false
                 run("Sending to the desktop") {
                     graph.flow.showMessage(sendToPipeline(graph, text, fetchedUrl = "", vendors = emptyList()))
+                    retry++
                 }
             },
         )
     }
 }
 
+private sealed interface HomeLoad {
+    data object Loading : HomeLoad
+    /** Jobs per stage, and the jobs with a letter in progress (not in a quiet stage). */
+    data class Loaded(val counts: Map<JobStage, Long>, val open: List<Opportunity>) : HomeLoad
+    data class Failed(val message: String) : HomeLoad
+}
+
 @Composable
-private fun StageRow(stage: JobStage, count: Int, onClick: () -> Unit) {
+private fun StageRow(stage: JobStage, count: Long, onClick: () -> Unit) {
     val strong = count > 0 && !stage.quiet
     Row(
         Modifier

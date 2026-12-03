@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import OpportunitiesPage, { TABS, defaultStage, useOpportunities } from "../components/OpportunitiesPage";
+import OpportunitiesPage, { TABS, defaultStage, fetchOpportunity, useOpportunityCounts } from "../components/OpportunitiesPage";
 import { BATCH_HOME, reloadInto } from "../utils/workMode";
 
 /**
@@ -40,9 +40,14 @@ export function LegacyJobsRedirect() {
 
 /** `/jobs`: the highlighted job's stage, else the first with work. */
 function PickStage({ highlightId }) {
-  const { items, loaded, counts } = useOpportunities();
-  if (!loaded) return <div style={{ padding: 20, opacity: 0.7 }}>Loading…</div>;
-  const stage = defaultStage(items, counts, highlightId);
+  const { loaded, counts } = useOpportunityCounts();
+  // undefined while the linked job loads; null when there is none (or it is gone).
+  const [highlighted, setHighlighted] = useState(highlightId ? undefined : null);
+  useEffect(() => {
+    if (highlightId) fetchOpportunity(highlightId).then(setHighlighted);
+  }, [highlightId]);
+  if (!loaded || highlighted === undefined) return <div style={{ padding: 20, opacity: 0.7 }}>Loading…</div>;
+  const stage = defaultStage(counts, highlighted);
   const query = highlightId ? `?id=${encodeURIComponent(highlightId)}` : "";
   return <Navigate to={`${BATCH_HOME}/${stage}${query}`} replace />;
 }

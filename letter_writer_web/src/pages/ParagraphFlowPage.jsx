@@ -7,14 +7,16 @@ import { useLanguages } from "../contexts/LanguageContext";
 import JobDescriptionColumn from "../components/JobDescriptionColumn";
 import LanguageConfig from "../components/LanguageConfig";
 import LetterAssemblyPane from "../components/letter-tabs/LetterAssemblyPane";
-import DraftColumn from "../components/paragraph-flow/DraftColumn";
+import SectionMatrix from "../components/paragraph-flow/SectionMatrix";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
+import { analyzeParagraphs, competenceCountsMap } from "../utils/letterWarnings";
 import { persistLetterDocument } from "../utils/persistLetterDocument";
 import { useFlowHistoryGuard } from "../hooks/useFlowHistoryGuard";
 import { LIVE_HOME, intakePathFor } from "../utils/workMode";
 import {
   PARAGRAPH_FEEDBACK_TOPICS,
   assembledText,
+  baseParagraphs,
   buildParagraphAiLetters,
   buildParagraphHistory,
   continuationDraftReady,
@@ -371,7 +373,16 @@ export default function ParagraphFlowPage() {
   const handleUse = useCallback((draft, p) => {
     setFinalParagraphs((prev) => [
       ...prev,
-      { id: uuidv4(), sourceId: p.id, text: p.text, vendor: p.vendor || draft.vendor, originalText: p.text },
+      {
+        id: uuidv4(),
+        sourceId: p.id,
+        text: p.text,
+        vendor: p.vendor || draft.vendor,
+        stage: p.stage ?? null,
+        companies: p.companies || [],
+        competences: p.competences || [],
+        originalText: p.text,
+      },
     ]);
   }, []);
 
@@ -424,6 +435,9 @@ export default function ParagraphFlowPage() {
             userFeedback,
             aiNoteIds: aiNotes.map((n) => n.id),
             regeneratedFrom: p.id,
+            stage: data.paragraph?.stage ?? null,
+            companies: Array.isArray(data.paragraph?.companies) ? data.paragraph.companies : [],
+            competences: Array.isArray(data.paragraph?.competences) ? data.paragraph.competences : [],
           },
         };
         setPstate((s) => addCost(updateDraft(s, draft.id, (d) => insertVariant(d, ctx.rootId, variant)), data.cost));
@@ -588,15 +602,26 @@ export default function ParagraphFlowPage() {
     return <Navigate to="/" replace />;
   }
 
-  const letterDrafts = pstate.drafts.filter((d) => d.kind === "letter");
   const continuationDrafts = pstate.drafts.filter((d) => d.kind === "continuation");
   const usedIds = new Set(finalParagraphs.map((p) => p.sourceId).filter(Boolean));
   const continuing = continuationDrafts.some((d) => d.status === "loading");
   const nextVendorPreview = pickNextVendor(vendorsList, usedVendorsOf(pstate), lastVendorRef.current, () => 0);
+  // Competence coverage across all ready drafts (structured LLM tags, text-match fallback).
+  const draftCompetenceCounts = useMemo(
+    () =>
+      competenceCountsMap(
+        analyzeParagraphs(
+          pstate.drafts.filter((d) => d.status === "ready").flatMap((d) => baseParagraphs(d)),
+          session.requirements
+        )
+      ),
+    [pstate.drafts, session.requirements]
+  );
   const columnHandlers = {
     usedIds,
     vendors: vendorsList,
     regeneratingIds,
+    requirements: session.requirements,
     onRetryDraft: handleRetryDraft,
     onDismissDraft: handleDismissDraft,
     onUse: handleUse,
@@ -655,26 +680,10 @@ export default function ParagraphFlowPage() {
             </p>
           )}
           <div style={{ display: "flex", gap: 10, flex: 1, minHeight: 0 }}>
-            <div style={{ flex: 1, minWidth: 0, display: "flex", gap: 10, overflowX: "auto", minHeight: 0, paddingBottom: 4 }}>
-              {letterDrafts.map((draft) => (
-                <DraftColumn
-                  key={draft.id}
-                  title={draft.vendor}
-                  subtitle={draft.model}
-                  color={session.vendorColors?.[draft.vendor]}
-                  drafts={[draft]}
-                  {...columnHandlers}
-                />
-              ))}
-              <DraftColumn
-                title="More options"
-                subtitle={continuationDrafts.length ? `${continuationDrafts.length}` : ""}
-                drafts={continuationDrafts}
-                emptyHint={
-                  <div style={{ fontSize: 12, color: "var(--secondary-text-color)" }}>
-                    Pick paragraphs into the letter, then use <strong>Generate another</strong>: a vendor not used yet writes the next paragraph after what you picked.
-                  </div>
-                }
+            <div style={{ flex: 1, minWidth: 0, minHeight: 0, overflowX: "auto", paddingBottom: 4 }}>
+              <SectionMatrix
+                drafts={pstate.drafts}
+                vendorColors={session.vendorColors}
                 {...columnHandlers}
               />
             </div>
@@ -724,7 +733,7 @@ export default function ParagraphFlowPage() {
               languages={enabledLanguages}
               selectedKeyTerm={session.competenceHighlightTerm}
               onTermClick={session.handleCompetenceTermClick}
-              competenceCounts={{}}
+              competenceCounts={draftCompetenceCounts}
               finalAssemblyText={assemblyTextNormalized}
               hireProblem={session.hireProblem}
               onHireProblemChange={session.setHireProblem}

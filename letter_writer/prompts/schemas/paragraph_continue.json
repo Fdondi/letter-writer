@@ -6,7 +6,16 @@
     "schema": {
       "type": "object",
       "properties": {
-        "paragraph": {"type": "string"},
+        "paragraph": {
+          "type": "object",
+          "properties": {
+            "text": {"type": "string"},
+            "stage": {"type": "string"},
+            "companies": {"type": "array", "items": {"type": "string"}},
+            "competences": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["text"]
+        },
         "letter_complete": {"type": "boolean"}
       },
       "required": ["paragraph", "letter_complete"]

@@ -72,8 +72,25 @@ const JOBS = [
   },
 ];
 
+/** What the backend answers for `jobs`: `/counts/`, or one page of `?status=…&limit=…&after=…`. */
+function serve(jobs, url) {
+  const u = new URL(url, "http://test");
+  if (u.pathname.endsWith("/counts/")) {
+    const counts = {};
+    for (const j of jobs) counts[j.status] = (counts[j.status] || 0) + 1;
+    return { counts, in_progress: jobs.filter((j) => j.in_progress) };
+  }
+  const statuses = (u.searchParams.get("status") || "").split(",").filter(Boolean);
+  const matching = statuses.length ? jobs.filter((j) => statuses.includes(j.status)) : jobs;
+  const limit = Number(u.searchParams.get("limit") || matching.length);
+  const after = u.searchParams.get("after");
+  const start = after ? matching.findIndex((j) => j.id === after) + 1 : 0;
+  const page = matching.slice(start, start + limit);
+  return { opportunities: page, next: start + limit < matching.length ? page[page.length - 1].id : null };
+}
+
 function mockList(jobs = JOBS) {
-  global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ opportunities: jobs }) }));
+  global.fetch = jest.fn((url) => Promise.resolve({ ok: true, json: () => Promise.resolve(serve(jobs, url)) }));
 }
 
 let clipboardWrite;
@@ -105,9 +122,9 @@ test("tabs count jobs by status and open on the first tab with work", async () =
 
 test("vendor errors across jobs show as one banner with a counter at the top, not per error", async () => {
   const user = userEvent.setup();
-  render(<OpportunitiesPage />);
-  // f1 has one failed vendor, r1 another: still a single banner with the total count. The archived
-  // ar1's error stays on its card, out of the banner.
+  mockList([...JOBS, { id: "f2", status: "captured", title: "Requeued Engineer", vendors_failed: { gemini: "limit" } }]);
+  render(<OpportunitiesPage stage="drafting" />);
+  // f1 has one failed vendor, f2 another: still a single banner with the total count.
   const banners = await screen.findAllByTestId("vendor-error-banner");
   expect(banners).toHaveLength(1);
   expect(banners[0]).toHaveTextContent("2 vendor errors across 2 jobs");
@@ -134,7 +151,9 @@ test("a settled job still shows its vendor error: the reason first, the whole er
   render(<OpportunitiesPage />);
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("tab", { name: /Archived/ }));
-  const card = screen.getByTestId("opportunity-ar1");
+  const card = await screen.findByTestId("opportunity-ar1");
+  // Settled: its error stays on the card, out of the banner.
+  expect(screen.queryByTestId("vendor-error-banner")).not.toBeInTheDocument();
   expect(within(card).getByText("mistral failed")).toBeInTheDocument();
   expect(within(card).getByText("Draft letter generation failed after 2 attempts")).toBeInTheDocument();
   expect(within(card).queryByText(/ThinkChunk/)).not.toBeInTheDocument();
@@ -149,7 +168,7 @@ test("clicking a vendor error copies the full error; the Details popup copies it
   render(<OpportunitiesPage />);
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("tab", { name: /Archived/ }));
-  const card = screen.getByTestId("opportunity-ar1");
+  const card = await screen.findByTestId("opportunity-ar1");
   const full = JOBS.find((j) => j.id === "ar1").vendors_failed.mistral;
 
   // The short reason on the card copies the whole error on click.
@@ -172,7 +191,7 @@ test("the questions chip expands to list the open questions the drafts ask", asy
   render(<OpportunitiesPage />);
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("tab", { name: /Ready/ }));
-  const card = screen.getByTestId("opportunity-r1");
+  const card = await screen.findByTestId("opportunity-r1");
   const chip = within(card).getByRole("button", { name: /2 questions for you/ });
   expect(within(card).queryByText("Say what the migration achieved, or skip.")).not.toBeInTheDocument();
 
@@ -211,13 +230,13 @@ test("each tab renders its jobs and actions", async () => {
   expect(within(textless).getByText(/open the posting in Firefox/)).toBeInTheDocument();
 
   await user.click(screen.getByRole("tab", { name: /Drafting/ }));
-  expect(screen.getByText("queued for the next desktop run")).toBeInTheDocument();
+  expect(await screen.findByText("queued for the next desktop run")).toBeInTheDocument();
   const failed = screen.getByTestId("opportunity-f1");
   expect(within(failed).getByText("openai failed")).toBeInTheDocument();
   expect(within(failed).getByRole("button", { name: "Retry" })).toBeInTheDocument();
 
   await user.click(screen.getByRole("tab", { name: /Ready/ }));
-  const ready = screen.getByTestId("opportunity-r1");
+  const ready = await screen.findByTestId("opportunity-r1");
   expect(within(ready).getByText("Anthropic [Code]")).toBeInTheDocument();
   expect(within(ready).getByText("gemini failed")).toBeInTheDocument();
   expect(within(ready).getByText("2 questions for you")).toBeInTheDocument();
@@ -225,10 +244,10 @@ test("each tab renders its jobs and actions", async () => {
   expect(within(ready).getByRole("button", { name: "Craft letter" })).toBeInTheDocument();
 
   await user.click(screen.getByRole("tab", { name: /Skipped/ }));
-  expect(screen.getByText("Skipped: Location")).toBeInTheDocument();
+  expect(await screen.findByText("Skipped: Location")).toBeInTheDocument();
 
   await user.click(screen.getByRole("tab", { name: /Applied/ }));
-  const applied = screen.getByTestId("opportunity-ap1");
+  const applied = await screen.findByTestId("opportunity-ap1");
   expect(within(applied).getByText("interview ×2")).toBeInTheDocument();
   expect(within(applied).getByText("rejected")).toBeInTheDocument();
   expect(within(applied).getByText("praised").parentElement).toHaveAttribute("title", "Strong letter.");
@@ -331,9 +350,8 @@ test("crafting the letter of a ready job hands its session to the caller", async
   const user = userEvent.setup();
   const onOpened = jest.fn();
   fetchWithHeartbeat.mockResolvedValue({ data: { session_state: { vendors: { openai: {} } }, session_id: "s1", opportunity: { id: "r1", title: "Ready Engineer" } } });
-  render(<OpportunitiesPage onOpened={onOpened} highlightId="r1" />);
+  render(<OpportunitiesPage stage="ready" onOpened={onOpened} highlightId="r1" />);
   await screen.findByText("Ready Engineer");
-  expect(screen.getByRole("tab", { name: /Ready/ })).toHaveAttribute("aria-selected", "true");
   await user.click(screen.getByRole("button", { name: "Craft letter" }));
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/r1/open/", { method: "POST", body: JSON.stringify({ reload: false }) });
   expect(onOpened).toHaveBeenCalledWith({ vendors: { openai: {} } }, "s1", { id: "r1", title: "Ready Engineer" }, false);
@@ -397,22 +415,38 @@ test("an empty or failing list renders instead of crashing", async () => {
 });
 
 test("the tab's last list shows while a slow refresh runs, with a finished letter's job done", async () => {
-  const { unmount } = render(<OpportunitiesPage />);
-  await screen.findByText("Proposed Engineer");
+  const { unmount } = render(<OpportunitiesPage stage="ready" />);
+  await screen.findByText("Ready Engineer");
   unmount();
   markOpportunityDone("r1");
 
-  let respond;
-  global.fetch = jest.fn(() => new Promise((resolve) => (respond = resolve)));
-  render(<OpportunitiesPage />);
-  // No wait for the server: the cached list, with the saved letter's job moved to Applied.
-  expect(screen.getByText("Proposed Engineer")).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Ready (0)" })).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Applied (2)" })).toBeInTheDocument();
+  const pending = [];
+  global.fetch = jest.fn((url) => new Promise((resolve) => pending.push(() => resolve({ ok: true, json: () => Promise.resolve(serve(JOBS, url)) }))));
+  render(<OpportunitiesPage stage="ready" />);
+  // No wait for the server: the cached counts and page, with the saved letter's job moved to done.
+  expect(screen.getByRole("heading", { level: 2, name: "Ready (0)" })).toBeInTheDocument();
+  expect(screen.queryByText("Ready Engineer")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Refreshing…" })).toBeInTheDocument();
 
-  respond({ ok: true, json: () => Promise.resolve({ opportunities: JOBS }) });
-  expect(await screen.findByRole("tab", { name: "Ready (1)" })).toBeInTheDocument();
+  pending.forEach((respond) => respond());
+  expect(await screen.findByRole("heading", { level: 2, name: "Ready (1)" })).toBeInTheDocument();
+  expect(screen.getByText("Ready Engineer")).toBeInTheDocument();
+});
+
+test("a tab shows its newest jobs a page at a time", async () => {
+  const many = Array.from({ length: 12 }, (_, n) => ({ id: `q${n}`, status: "proposed", title: `Engineer ${n}` }));
+  mockList(many);
+  const user = userEvent.setup();
+  render(<OpportunitiesPage stage="proposed" />);
+  expect(await screen.findByText("Engineer 9")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Proposed (12)" })).toBeInTheDocument();
+  expect(screen.queryByText("Engineer 10")).not.toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith("/api/opportunities/?status=proposed%2Capproved&limit=10", { credentials: "include" });
+
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByText("Engineer 11")).toBeInTheDocument();
+  expect(screen.getByText("Engineer 0")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
 });
 
 test("stage tabs are color-coded by category, and an empty action tab is dashed and faded", async () => {
@@ -488,6 +522,7 @@ test("the ready tab splits its jobs into Ready and Partially ready sections", as
   const user = userEvent.setup();
   render(<OpportunitiesPage />);
   await user.click(await screen.findByRole("tab", { name: "Ready (2)" }));
+  await screen.findByTestId("opportunity-r2");
 
   const readySection = screen.getByTestId("ready-section-ready");
   expect(within(readySection).getByRole("heading", { name: "Ready (1)" })).toBeInTheDocument();
@@ -509,7 +544,7 @@ test("the rated tab shows the fit score and saves a user rating", async () => {
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("tab", { name: "Rated (2)" }));
 
-  const rated = screen.getByTestId("opportunity-rt1");
+  const rated = await screen.findByTestId("opportunity-rt1");
   expect(within(rated).getByText("3.5")).toBeInTheDocument();
   expect(within(rated).getByText("★★★★☆")).toBeInTheDocument();
   expect(within(rated).getByText("C++")).toBeInTheDocument();
@@ -532,7 +567,7 @@ test("a user rating shows as the override and resets to the desktop's score", as
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("tab", { name: "Rated (2)" }));
 
-  const overridden = screen.getByTestId("opportunity-rt2");
+  const overridden = await screen.findByTestId("opportunity-rt2");
   expect(within(overridden).getByText("(yours)")).toBeInTheDocument();
   expect(within(overridden).getByLabelText("Your fit rating")).toHaveValue(4.5);
   await user.click(within(overridden).getByRole("button", { name: "Reset to auto" }));
@@ -548,7 +583,7 @@ test("the archived tab re-enables a job, optionally with a new fit estimate", as
   await screen.findByText("Proposed Engineer");
   await user.click(screen.getByRole("tab", { name: "Archived (1)" }));
 
-  const archived = screen.getByTestId("opportunity-ar1");
+  const archived = await screen.findByTestId("opportunity-ar1");
   expect(within(archived).getByText("Not drafted within 3 days.")).toBeInTheDocument();
   await user.click(within(archived).getByRole("button", { name: "Re-enable" }));
   expect(fetchWithHeartbeat).toHaveBeenCalledWith("/api/opportunities/ar1/reenable/", {

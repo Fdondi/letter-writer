@@ -48,6 +48,29 @@ describe("vendor picking", () => {
   });
 });
 
+describe("paragraph tags", () => {
+  test("letterDraftReady carries stage/companies/competences; history persists them", () => {
+    const draft = letterDraftReady(newLetterDraft("openai"), {
+      model: "m1",
+      letter: "Hi.\n\nAt Google I shipped.",
+      paragraphs: [
+        { id: "p0", text: "Hi.", stage: "INTRO", companies: [], competences: [] },
+        { id: "p1", text: "At Google I shipped.", stage: "I_AM_GREAT", companies: ["Google"], competences: ["Python"] },
+      ],
+    });
+    expect(draft.paragraphs[1]).toMatchObject({ stage: "I_AM_GREAT", companies: ["Google"], competences: ["Python"] });
+    const finals = [{ id: "f", sourceId: "p1", text: "x", stage: "I_AM_GREAT", companies: ["Google"], competences: ["Python"] }];
+    const history = buildParagraphHistory({ drafts: [draft] }, [], finals);
+    expect(history.drafts[0].paragraphs[1]).toMatchObject({ stage: "I_AM_GREAT", companies: ["Google"], competences: ["Python"] });
+    expect(history.final_paragraphs[0]).toMatchObject({ stage: "I_AM_GREAT", companies: ["Google"], competences: ["Python"] });
+  });
+
+  test("untagged paragraphs get null/empty tags", () => {
+    const draft = readyLetter();
+    expect(draft.paragraphs[0]).toMatchObject({ stage: null, companies: [], competences: [] });
+  });
+});
+
 describe("feedback distribution", () => {
   test("letter feedback lands on the quoted paragraph; unquoted goes whole-letter", () => {
     const draft = readyLetter();

@@ -162,6 +162,8 @@ class DraftInputs:
     additional_user_info: str
     hire_problem: str
     language_prefix: str
+    # Flat list of key competences extracted from the job (used to tag letter paragraphs).
+    key_competences: List[str] = field(default_factory=list)
 
 
 def resolve_draft_inputs(
@@ -184,7 +186,26 @@ def resolve_draft_inputs(
         additional_user_info=get_effective_additional_user_info(session.metadata, vendor, user_id),
         hire_problem=str(get_metadata_field(session.metadata, vendor, "hire_problem", "") or ""),
         language_prefix=language_prefix_for_session(session.metadata, vendor, user_id),
+        key_competences=_metadata_string_list(session.metadata, vendor, "requirements", fallback_field="competences"),
     )
+
+
+def _metadata_string_list(metadata: dict, vendor: ModelVendor, field_name: str, fallback_field: Optional[str] = None) -> List[str]:
+    """A metadata field as a flat string list: list values pass through, dict values use their keys.
+
+    Checks vendor-local storage first, then common metadata; ``fallback_field`` is tried the
+    same way when ``field_name`` is absent (``requirements`` list vs ``competences`` dict).
+    """
+    for name in (field_name, fallback_field):
+        if not name:
+            continue
+        for source in (metadata.get(vendor.value, {}), metadata.get("common", {})):
+            value = source.get(name) if isinstance(source, dict) else None
+            if isinstance(value, list) and any(str(v).strip() for v in value):
+                return [str(v).strip() for v in value if str(v).strip()]
+            if isinstance(value, dict) and any(str(k).strip() for k in value.keys()):
+                return [str(k).strip() for k in value.keys() if str(k).strip()]
+    return []
 
 
 def get_metadata_field(metadata: dict, vendor: ModelVendor, field: str, default: str = ""):

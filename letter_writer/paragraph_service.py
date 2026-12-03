@@ -26,9 +26,8 @@ from .feedback_review import review_feedback_topic
 from .laya_judge import annotate_feedback_validity
 from .letter_generation import (
     continue_letter_paragraph,
-    generate_letter,
+    generate_letter_paragraphs,
     regenerate_paragraph,
-    split_letter_paragraphs,
 )
 from .phased_service import (
     DraftInputs,
@@ -196,8 +195,19 @@ def _model_label(model_role: Any) -> str:
     return model_role if isinstance(model_role, str) else getattr(model_role, "value", str(model_role))
 
 
-def _paragraph_rows(texts: Sequence[str]) -> List[Dict[str, str]]:
-    return [{"id": str(uuid.uuid4()), "text": t} for t in texts]
+def _tagged_paragraph_rows(paragraphs: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """API paragraph rows: id + text + the LLM's stage/companies/competences tags."""
+    return [
+        {
+            "id": str(uuid.uuid4()),
+            "text": str(p.get("text") or ""),
+            "stage": p.get("stage"),
+            "companies": [str(c) for c in (p.get("companies") or [])],
+            "competences": [str(c) for c in (p.get("competences") or [])],
+        }
+        for p in paragraphs
+        if str(p.get("text") or "").strip()
+    ]
 
 
 def draft_letter_for_paragraphs(
@@ -214,7 +224,7 @@ def draft_letter_for_paragraphs(
     trace_dir = Path("trace", f"paragraph.{vendor.value}.draft")
     trace_dir.mkdir(parents=True, exist_ok=True)
     with timeline.stage("llm"):
-        letter, known_weaknesses = generate_letter(
+        paragraphs, known_weaknesses = generate_letter_paragraphs(
             inp.cv_text,
             inp.top_docs,
             inp.company_report,
@@ -226,15 +236,17 @@ def draft_letter_for_paragraphs(
             letter_plan="",
             hire_problem=inp.hire_problem,
             language_prefix=inp.language_prefix,
+            key_competences=inp.key_competences,
             model_role=model_role,
         )
     _capture_usage(usage, client, "paragraph_draft", user_id, vendor)
+    rows = _tagged_paragraph_rows(paragraphs)
     return {
         "draft_id": str(uuid.uuid4()),
         "vendor": vendor.value,
         "model": _model_label(model_role),
-        "letter": letter,
-        "paragraphs": _paragraph_rows(split_letter_paragraphs(letter)),
+        "letter": "\n\n".join(r["text"] for r in rows),
+        "paragraphs": rows,
         "known_weaknesses": known_weaknesses,
         **_accounting(usage, timeline),
     }
@@ -273,7 +285,7 @@ def regenerate_letter_paragraph(
     client, inp = _prepare(session_id, vendor, user_id, company_report_override, timeline, usage)
     model_role = _phase_model_role_for_call(vendor, "paragraph", user_id)
     with timeline.stage("llm"):
-        text = regenerate_paragraph(
+        result = regenerate_paragraph(
             list(paragraphs),
             index,
             format_regenerate_feedback(user_feedback, ai_notes),
@@ -286,11 +298,14 @@ def regenerate_letter_paragraph(
             additional_user_info=inp.additional_user_info,
             hire_problem=inp.hire_problem,
             language_prefix=inp.language_prefix,
+            key_competences=inp.key_competences,
             model_role=model_role,
         )
     _capture_usage(usage, client, "paragraph_regen", user_id, vendor)
+    paragraph = _tagged_paragraph_rows([result])[0]
+    paragraph["id"] = str(uuid.uuid4())
     return {
-        "paragraph": {"id": str(uuid.uuid4()), "text": text},
+        "paragraph": paragraph,
         "vendor": vendor.value,
         "model": _model_label(model_role),
         **_accounting(usage, timeline),
@@ -310,7 +325,7 @@ def continue_assembled_letter(
     client, inp = _prepare(session_id, vendor, user_id, company_report_override, timeline, usage)
     model_role = _phase_model_role_for_call(vendor, "paragraph", user_id)
     with timeline.stage("llm"):
-        text, complete = continue_letter_paragraph(
+        result = continue_letter_paragraph(
             letter_so_far,
             inp.cv_text,
             inp.top_docs,
@@ -322,12 +337,15 @@ def continue_assembled_letter(
             additional_user_info=inp.additional_user_info,
             hire_problem=inp.hire_problem,
             language_prefix=inp.language_prefix,
+            key_competences=inp.key_competences,
             model_role=model_role,
         )
     _capture_usage(usage, client, "paragraph_continue", user_id, vendor)
+    paragraph = _tagged_paragraph_rows([result])[0]
+    paragraph["id"] = str(uuid.uuid4())
     return {
-        "paragraph": {"id": str(uuid.uuid4()), "text": text},
-        "letter_complete": complete,
+        "paragraph": paragraph,
+        "letter_complete": bool(result.get("letter_complete")),
         "vendor": vendor.value,
         "model": _model_label(model_role),
         **_accounting(usage, timeline),

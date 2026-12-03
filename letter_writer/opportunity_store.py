@@ -13,6 +13,7 @@ import hashlib
 import logging
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -388,13 +389,44 @@ class OpportunityStore:
     def list_for_user(self, user_id: str, statuses: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
         """Most recently changed first."""
         query = self._col().where(filter=firestore.FieldFilter("user_id", "==", user_id))
-        items = [self._to_dict(s) for s in query.stream()]
         if statuses:
-            wanted = set(statuses)
-            items = [i for i in items if i.get("status") in wanted]
+            # Filter in Firestore: every returned document is a billed read. `in` takes up to 30 values.
+            query = query.where(filter=firestore.FieldFilter("status", "in", sorted(set(statuses))))
+        items = [self._to_dict(s) for s in query.stream()]
         epoch = datetime.min.replace(tzinfo=timezone.utc)
         items.sort(key=lambda i: (_as_utc(i.get("updated_at")) or _as_utc(i.get("created_at")) or epoch, i["id"]), reverse=True)
         return items
+
+    def count_by_status(self, user_id: str) -> Dict[str, int]:
+        """The user's jobs per status, from count aggregations: ~1 read per status, not one per job."""
+        base = self._col().where(filter=firestore.FieldFilter("user_id", "==", user_id))
+
+        def one(status: str):
+            result = base.where(filter=firestore.FieldFilter("status", "==", status)).count().get()
+            return status, int(result[0][0].value)
+
+        with ThreadPoolExecutor(max_workers=len(STATUSES)) as pool:
+            return dict(pool.map(one, STATUSES))
+
+    def page_for_user(
+        self, user_id: str, statuses: Sequence[str], limit: int, after: Optional[str] = None
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Up to ``limit`` jobs in ``statuses``, most recently changed first, starting after job
+        ``after``; with the id to pass as ``after`` for the next page (None on the last one).
+        Needs the (user_id, status, updated_at desc) index in firebase/firestore.indexes.json."""
+        query = (
+            self._col()
+            .where(filter=firestore.FieldFilter("user_id", "==", user_id))
+            .where(filter=firestore.FieldFilter("status", "in", sorted(set(statuses))))
+            .order_by("updated_at", direction=firestore.Query.DESCENDING)
+            .limit(limit)
+        )
+        if after:
+            cursor = self._ref(after).get()
+            if cursor.exists and (cursor.to_dict() or {}).get("user_id") == user_id:
+                query = query.start_after(cursor)
+        items = [self._to_dict(s) for s in query.stream()]
+        return items, (items[-1]["id"] if len(items) == limit else None)
 
     def list_by_status(self, status: str, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         query = self._col().where(filter=firestore.FieldFilter("status", "==", status))

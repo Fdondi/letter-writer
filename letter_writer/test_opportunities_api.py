@@ -60,6 +60,13 @@ def test_list_and_triage(env):
     items = res.json()["opportunities"]
     assert [i["id"] for i in items] == [proposed]
     assert items[0]["has_capture"] is False and "capture" not in items[0]
+    assert client.get("/api/opportunities/?limit=1").status_code == 400
+    second, _ = store.upsert_proposed(USER, url="https://example.com/second")
+    page = client.get("/api/opportunities/?status=proposed,approved&limit=1").json()
+    assert [i["id"] for i in page["opportunities"]] == [second] and page["next"] == second
+    page = client.get(f"/api/opportunities/?status=proposed,approved&limit=1&after={second}").json()
+    assert [i["id"] for i in page["opportunities"]] == [proposed]
+    store.set_status(second, ops.SKIPPED)
 
     assert client.post(f"/api/opportunities/{proposed}/skip/", json={"reason": "too far"}).json()["opportunity"]["skip_reason"] == "too far"
     assert client.get("/api/opportunities/?status=proposed").json()["opportunities"] == []
@@ -385,7 +392,9 @@ def test_opening_a_job_parks_the_new_letter_and_each_job_keeps_its_own_work(slot
     assert mode["mode"] == work_slots.BATCH and mode["slot"] == work_slots.batch_slot(opp_id)
     assert mode["live"]["in_progress"] is True
     assert client.get("/api/opportunities/").json()["opportunities"][0]["in_progress"] is True
-    session["vendors"] = {"openai": {**session["vendors"]["openai"], "final_letter": "Edited here"}}
+    counted = client.get("/api/opportunities/counts/").json()
+    assert counted["counts"][ops.READY] == 1 and [o["id"] for o in counted["in_progress"]] == [opp_id]
+    session["vendors"] ={"openai": {**session["vendors"]["openai"], "final_letter": "Edited here"}}
 
     # Back to the new letter: it comes back as it was, the job's drafts are not in it.
     res = client.post("/api/phases/mode/", json={"mode": "live"}).json()

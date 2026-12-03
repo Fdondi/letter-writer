@@ -1,0 +1,23 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "paragraph_regenerate_output",
+    "strict": false,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "paragraph": {
+          "type": "object",
+          "properties": {
+            "text": {"type": "string"},
+            "stage": {"type": "string"},
+            "companies": {"type": "array", "items": {"type": "string"}},
+            "competences": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["text"]
+        }
+      },
+      "required": ["paragraph"]
+    }
+  }
+}

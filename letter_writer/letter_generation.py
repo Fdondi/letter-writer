@@ -20,6 +20,12 @@ from .instructions import (
 )
 from .job_extraction import MissingCVError
 from .feedback_checks import _extract_json_value
+from .letter_tagging import (
+    KNOWN_COMPANY_NAMES,
+    LETTER_STAGES,
+    normalize_paragraph_entries,
+    normalize_paragraph_entry,
+)
 from .typed_shapes import TopDocument
 
 logger = logging.getLogger(__name__)
@@ -27,7 +33,23 @@ logger = logging.getLogger(__name__)
 KNOWN_WEAKNESSES_JSON_SCHEMA: Dict[str, Any] = prompts.load_json("schemas/known_weaknesses.json")
 
 DRAFT_LETTER_JSON_SCHEMA: Dict[str, Any] = prompts.load_json("schemas/draft_letter.json")
+DRAFT_LETTER_PARAGRAPHS_JSON_SCHEMA: Dict[str, Any] = prompts.load_json("schemas/draft_letter_paragraphs.json")
 PARAGRAPH_CONTINUE_JSON_SCHEMA: Dict[str, Any] = prompts.load_json("schemas/paragraph_continue.json")
+PARAGRAPH_REGENERATE_JSON_SCHEMA: Dict[str, Any] = prompts.load_json("schemas/paragraph_regenerate.json")
+
+
+def _tagging_block(
+    key_competences: Sequence[str] = (),
+    company_names: Sequence[str] = KNOWN_COMPANY_NAMES,
+) -> str:
+    """Render the stage/companies/competences tagging instructions for a prompt."""
+    competences = ", ".join(str(c).strip() for c in key_competences if str(c).strip()) or "(none extracted)"
+    return prompts.render(
+        "generation/tagging_block.txt",
+        stages=", ".join(LETTER_STAGES),
+        companies=", ".join(str(c) for c in company_names) if company_names else "(none known)",
+        competences=competences,
+    )
 
 
 def normalize_known_weaknesses(data: Any) -> List[Dict[str, str]]:
@@ -78,6 +100,25 @@ def parse_draft_letter_output(data: Any) -> Tuple[str, List[Dict[str, str]]]:
         raise ValueError("missing draft_letter")
     weaknesses = normalize_known_weaknesses(data)
     return letter, weaknesses
+
+
+def parse_draft_letter_paragraphs_output(data: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Parse structured draft JSON into tagged paragraphs plus normalized known_weaknesses.
+
+    Legacy ``{"draft_letter": "..."}`` (or bare string) replies still work: the text is
+    split on blank lines into untagged paragraphs (stage None, empty tag lists).
+    """
+    weaknesses = normalize_known_weaknesses(data)
+    if isinstance(data, dict) and isinstance(data.get("paragraphs"), (list, tuple)):
+        paragraphs = normalize_paragraph_entries(data["paragraphs"])
+        if paragraphs:
+            return paragraphs, weaknesses
+    letter = str(data.get("draft_letter", "")).strip() if isinstance(data, dict) else str(data or "").strip()
+    if letter:
+        paragraphs = [p for p in (normalize_paragraph_entry(t) for t in split_letter_paragraphs(letter)) if p]
+        if paragraphs:
+            return paragraphs, weaknesses
+    raise ValueError("draft output has neither paragraphs nor draft_letter")
 def _format_letter_examples(examples: Sequence[TopDocument]) -> str:
     return "\n\n".join(
         prompts.render(
@@ -316,6 +357,124 @@ def _force_split_sentences(block: str, size: int = 5) -> List[str]:
     ]
 
 
+@traceable(run_type="chain", name="generate_letter_paragraphs")
+def generate_letter_paragraphs(
+    cv_text: str,
+    examples: Sequence[TopDocument],
+    company_report: str,
+    job_text: str,
+    client: BaseClient,
+    trace_dir: Path,
+    style_instructions: str = "",
+    additional_user_info: str = "",
+    letter_plan: str = "",
+    hire_problem: str = "",
+    language_prefix: str = "",
+    key_competences: Sequence[str] = (),
+    company_names: Sequence[str] = KNOWN_COMPANY_NAMES,
+    model_role: ModelRole | str | None = None,
+    max_retries: int = 2,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Generate a cover letter as a JSON list of tagged paragraphs, plus known_weaknesses.
+
+    Each returned paragraph is ``{"stage", "text", "companies", "competences"}`` so the
+    composer can align sections and warn on duplicate company/competence mentions.
+    Returns:
+        (paragraphs, known_weaknesses)
+    """
+    company_report = company_report if company_report is not None else ""
+    job_text = job_text if job_text is not None else ""
+    if cv_text is None or not cv_text or not str(cv_text).strip():
+        error_msg = "CV text is missing or empty - cannot generate cover letter"
+        logger.error(error_msg, extra={"cv_text": cv_text, "cv_text_type": type(cv_text).__name__})
+        raise MissingCVError(error_msg)
+
+    if not style_instructions:
+        style_instructions = get_style_instructions()
+
+    examples_formatted = _format_letter_examples(examples)
+
+    additional_context = ""
+    if additional_user_info and additional_user_info.strip():
+        additional_context = prompts.render(
+            "generation/draft_additional_info.txt", info=additional_user_info
+        )
+
+    plan_block = ""
+    lp = (letter_plan or "").strip()
+    if lp:
+        plan_block = prompts.render("generation/draft_plan_block.txt", plan=lp)
+
+    system = _prepend_language_prefix(
+        prompts.render(
+            "generation/draft_paragraphs_system.txt",
+            style_instructions=style_instructions,
+            plan_block=plan_block,
+            additional_context=additional_context,
+            tagging_block=_tagging_block(key_competences, company_names),
+        ),
+        language_prefix,
+    )
+    context = _letter_generation_context(
+        cv_text=cv_text,
+        examples_formatted=examples_formatted,
+        company_report=company_report,
+        job_text=job_text,
+        hire_problem=hire_problem,
+    )
+    (trace_dir / "prompt.txt").write_text(context, encoding="utf-8")
+
+    last_raw = ""
+    last_error = ""
+    for attempt in range(1, max_retries + 1):
+        try:
+            with batch_api.letter_call():
+                last_raw = client.call(
+                    model_role if model_role is not None else ModelRole.LETTER_DRAFT,
+                    system,
+                    [prompts.load("generation/draft_paragraphs_user.txt")],
+                    response_format=DRAFT_LETTER_PARAGRAPHS_JSON_SCHEMA,
+                    system_cache_prefix=context,
+                )
+            data = _extract_json_value(last_raw)
+            return parse_draft_letter_paragraphs_output(data)
+        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            last_error = str(e)
+            logger.warning(
+                "Draft letter paragraphs JSON parse failed (attempt %s/%s): %s",
+                attempt,
+                max_retries,
+                e,
+            )
+        except Exception as e:
+            reraise_if_insufficient_credits(e)
+            last_error = str(e)
+            logger.warning(
+                "Draft letter paragraphs LLM call failed (attempt %s/%s): %s",
+                attempt,
+                max_retries,
+                e,
+            )
+            err_l = last_error.lower()
+            if any(
+                marker in err_l
+                for marker in (
+                    "credit balance",
+                    "insufficient_quota",
+                    "insufficient credits",
+                    "invalid_api_key",
+                    "authentication",
+                    "permission denied",
+                    "unauthorized",
+                )
+            ):
+                raise RuntimeError(f"Draft letter generation failed: {last_error}") from e
+    detail = (last_raw or last_error or "").strip() or "no output from the model (empty response)"
+    raise RuntimeError(
+        f"Draft letter generation failed after {max_retries} attempts: {detail[:500]}"
+    )
+
+
 def split_letter_paragraphs(text: str) -> List[str]:
     """Split on blank lines (same rule as the web ``splitIntoParagraphs``).
 
@@ -338,6 +497,7 @@ def _paragraph_system(
     style_instructions: str,
     additional_user_info: str,
     language_prefix: str,
+    tagging_block: str = "",
 ) -> str:
     additional_context = ""
     if additional_user_info and additional_user_info.strip():
@@ -349,6 +509,7 @@ def _paragraph_system(
             template,
             style_instructions=style_instructions or get_style_instructions(),
             additional_context=additional_context,
+            tagging_block=tagging_block,
         ),
         language_prefix,
     )
@@ -368,9 +529,14 @@ def regenerate_paragraph(
     additional_user_info: str = "",
     hire_problem: str = "",
     language_prefix: str = "",
+    key_competences: Sequence[str] = (),
+    company_names: Sequence[str] = KNOWN_COMPANY_NAMES,
     model_role: ModelRole | str | None = None,
-) -> str:
-    """Rewrite paragraph ``index`` of ``paragraphs`` in place of the rest of the letter."""
+) -> Dict[str, Any]:
+    """Rewrite paragraph ``index`` of ``paragraphs`` in place of the rest of the letter.
+
+    Returns a tagged paragraph ``{"stage", "text", "companies", "competences"}``.
+    """
     if not 0 <= index < len(paragraphs):
         raise ValueError(f"paragraph index {index} out of range (0..{len(paragraphs) - 1})")
     marked = "\n\n".join(
@@ -381,6 +547,7 @@ def regenerate_paragraph(
         style_instructions=style_instructions,
         additional_user_info=additional_user_info,
         language_prefix=language_prefix,
+        tagging_block=_tagging_block(key_competences, company_names),
     )
     context = _letter_generation_context(
         cv_text=cv_text,
@@ -394,13 +561,33 @@ def regenerate_paragraph(
         letter=marked,
         feedback=(feedback or "").strip() or "(none given: write a stronger alternative)",
     )
-    text = client.call(
+    raw = client.call(
         model_role if model_role is not None else ModelRole.PARAGRAPH,
         system,
         [user],
+        response_format=PARAGRAPH_REGENERATE_JSON_SCHEMA,
         system_cache_prefix=context,
     )
-    return _strip_paragraph_markers(text)
+    return parse_paragraph_regenerate_output(raw)
+
+
+def parse_paragraph_regenerate_output(raw: str) -> Dict[str, Any]:
+    """Tolerant parse: JSON ``{"paragraph": {text, stage, companies, competences}}`` or bare prose."""
+    try:
+        data = _extract_json_value(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        entry = data.get("paragraph") if "paragraph" in data else data
+        if isinstance(entry, str):
+            entry = {"text": entry}
+        normalized = normalize_paragraph_entry(entry)
+        if normalized is not None:
+            return normalized
+    text = _strip_paragraph_markers(raw or "")
+    if not text:
+        raise ValueError("paragraph regeneration returned no paragraph")
+    return {"stage": None, "text": text, "companies": [], "competences": []}
 
 
 def _strip_paragraph_markers(text: str) -> str:
@@ -423,14 +610,20 @@ def continue_letter_paragraph(
     additional_user_info: str = "",
     hire_problem: str = "",
     language_prefix: str = "",
+    key_competences: Sequence[str] = (),
+    company_names: Sequence[str] = KNOWN_COMPANY_NAMES,
     model_role: ModelRole | str | None = None,
-) -> Tuple[str, bool]:
-    """Next paragraph after ``letter_so_far``. Returns (paragraph, letter_complete)."""
+) -> Dict[str, Any]:
+    """Next paragraph after ``letter_so_far``.
+
+    Returns a tagged paragraph ``{"text", "stage", "companies", "competences", "letter_complete"}``.
+    """
     system = _paragraph_system(
         "generation/paragraph_continue_system.txt",
         style_instructions=style_instructions,
         additional_user_info=additional_user_info,
         language_prefix=language_prefix,
+        tagging_block=_tagging_block(key_competences, company_names),
     )
     context = _letter_generation_context(
         cv_text=cv_text,
@@ -459,18 +652,28 @@ def continue_letter_paragraph(
     return parse_paragraph_continue_output(raw)
 
 
-def parse_paragraph_continue_output(raw: str) -> Tuple[str, bool]:
-    """Tolerant parse: JSON ``{paragraph, letter_complete}`` or bare prose."""
+def parse_paragraph_continue_output(raw: str) -> Dict[str, Any]:
+    """Tolerant parse: JSON ``{"paragraph": {text, stage, companies, competences}, "letter_complete"}``.
+
+    Older replies with a plain-string ``paragraph`` (or bare prose) still parse, with
+    empty tags and ``letter_complete`` False.
+    """
     try:
         data = _extract_json_value(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
         data = None
-    if isinstance(data, dict) and str(data.get("paragraph") or "").strip():
-        return str(data["paragraph"]).strip(), bool(data.get("letter_complete"))
+    if isinstance(data, dict):
+        entry = data.get("paragraph") if "paragraph" in data else data
+        if isinstance(entry, str):
+            entry = {"text": entry}
+        normalized = normalize_paragraph_entry(entry) if entry is not None else None
+        if normalized is not None:
+            normalized["letter_complete"] = bool(data.get("letter_complete"))
+            return normalized
     text = (raw or "").strip()
     if not text or text.startswith("{"):
         raise ValueError("paragraph continuation returned no paragraph")
-    return text, False
+    return {"stage": None, "text": text, "companies": [], "competences": [], "letter_complete": False}
 
 
 def fancy_letter(letter: str, client: BaseClient) -> str:

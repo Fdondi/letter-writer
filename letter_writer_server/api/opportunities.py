@@ -46,6 +46,18 @@ class HarnessOpportunityStore:
     def list_for_user(self, user_id: str, statuses=None) -> List[Dict[str, Any]]:
         return [{**o, "user_id": user_id} for o in self._items.values() if not statuses or o.get("status") in statuses]
 
+    def count_by_status(self, user_id: str) -> Dict[str, int]:
+        counts = {s: 0 for s in ops.STATUSES}
+        for o in self._items.values():
+            counts[o.get("status")] = counts.get(o.get("status"), 0) + 1
+        return counts
+
+    def page_for_user(self, user_id: str, statuses, limit: int, after: Optional[str] = None):
+        items = sorted(self.list_for_user(user_id, statuses), key=lambda o: str(o.get("updated_at") or ""), reverse=True)
+        start = next((i + 1 for i, o in enumerate(items) if o["id"] == after), 0)
+        page = items[start : start + limit]
+        return page, (page[-1]["id"] if start + limit < len(items) else None)
+
     def get(self, opp_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         item = self._items.get(opp_id)
         return {**item, "user_id": user_id or item.get("user_id")} if item else None
@@ -189,16 +201,49 @@ class ReenableRequest(BaseModel):
     score: Optional[float] = None
 
 
+MAX_PAGE_SIZE = 50
+
+
 @router.get("/")
-def list_opportunities(status: Optional[str] = None, session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
+def list_opportunities(
+    status: Optional[str] = None,
+    limit: Optional[int] = None,
+    after: Optional[str] = None,
+    session: Session = Depends(get_session),
+    store: ops.OpportunityStore = Depends(get_store),
+):
+    """With ``limit``: one page of the jobs in ``status`` (required), newest first; ``next`` is the
+    ``after`` of the following page. Without it: every matching job (each one a Firestore read)."""
     statuses = [s.strip() for s in (status or "").split(",") if s.strip()] or None
     uid = _user_id(session)
-    items = store.list_for_user(uid, statuses)
+    next_after = None
+    if limit is not None:
+        if not statuses:
+            raise HTTPException(status_code=400, detail="status is required with limit")
+        items, next_after = store.page_for_user(uid, statuses, max(1, min(limit, MAX_PAGE_SIZE)), after)
+    else:
+        items = store.list_for_user(uid, statuses)
     in_progress = work_slots.opportunities_in_progress(session)
     return {
         "status": "ok",
         "opportunities": [{**_serialize_with_questions(store, o, uid), "in_progress": o.get("id") in in_progress} for o in items],
+        "next": next_after,
     }
+
+
+@router.get("/counts/")
+def count_opportunities(session: Session = Depends(get_session), store: ops.OpportunityStore = Depends(get_store)):
+    """Jobs per status (count aggregations, not one read per job) and the jobs with a letter in progress."""
+    uid = _user_id(session)
+    in_progress = []
+    for opp_id in sorted(work_slots.opportunities_in_progress(session)):
+        try:
+            opp = store.get(opp_id, uid)
+        except ops.OwnershipError:
+            continue
+        if opp:
+            in_progress.append({**serialize(opp), "in_progress": True})
+    return {"status": "ok", "counts": store.count_by_status(uid), "in_progress": in_progress}
 
 
 @router.get("/{opp_id}/")

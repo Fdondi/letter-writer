@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { useDrag } from "react-dnd";
 import AnnotatedDraft from "../AnnotatedDraft";
 import { ItemTypes } from "../../constants";
+import { stageLabel } from "../../constants/letterStages";
 import { resolveQuoteSpan } from "../../utils/resolveQuoteSpan";
 import { feedbackTopicLabel, vendorNoteColor, vendorNoteTitle } from "../../constants/feedbackTopics";
 import { feedbackItems, isStrongNote, PARAGRAPH_FEEDBACK_TOPICS } from "../../utils/paragraphFlow";
@@ -69,14 +70,22 @@ export default function ParagraphOptionCard({
     () => ({
       type: ItemTypes.PARAGRAPH,
       item: () => ({
-        paragraph: { id: paragraph.id, sourceId: paragraph.id, text: paragraph.text, vendor: paragraph.vendor || vendor },
+        paragraph: {
+          id: paragraph.id,
+          sourceId: paragraph.id,
+          text: paragraph.text,
+          vendor: paragraph.vendor || vendor,
+          stage: paragraph.stage ?? null,
+          companies: paragraph.companies || [],
+          competences: paragraph.competences || [],
+        },
         index: -1,
         isFromFinalColumn: false,
       }),
       canDrag: !discarded && !feedbackOpen,
       collect: (monitor) => ({ isDragging: monitor.isDragging() }),
     }),
-    [paragraph.id, paragraph.text, paragraph.vendor, vendor, discarded, feedbackOpen],
+    [paragraph.id, paragraph.text, paragraph.vendor, paragraph.stage, paragraph.companies, paragraph.competences, vendor, discarded, feedbackOpen],
   );
 
   const togglePicked = (id) =>
@@ -132,6 +141,22 @@ export default function ParagraphOptionCard({
         {paragraph.parentId && (
           <span title={paragraph.userFeedback ? `Feedback: ${paragraph.userFeedback}` : "Regenerated"} style={{ color: "var(--secondary-text-color)" }}>
             ↻ {paragraph.vendor || vendor}
+          </span>
+        )}
+        {paragraph.stage && (
+          <span
+            data-testid="paragraph-stage"
+            title={`Section: ${stageLabel(paragraph.stage)}`}
+            style={{
+              padding: "1px 6px",
+              borderRadius: 999,
+              background: "var(--header-bg)",
+              border: "1px solid var(--border-color)",
+              color: "var(--secondary-text-color)",
+              fontSize: 11,
+            }}
+          >
+            {stageLabel(paragraph.stage)}
           </span>
         )}
         <span

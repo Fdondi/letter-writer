@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchWithHeartbeat } from "../utils/apiHelpers";
 import { readOpportunityCache, writeOpportunityCache } from "../utils/opportunityCache";
 import { vendorLabel } from "../utils/vendorLabels";
@@ -740,11 +740,23 @@ function OpportunityCard({ opp, highlighted, busy, onAction }) {
   );
 }
 
-/** The user's jobs from `/api/opportunities/`, with per-stage counts. */
-export function useOpportunities() {
-  // The tab's last list shows at once; `load` refreshes it in the background.
-  const [cached] = useState(readOpportunityCache);
-  const [items, setItems] = useState(cached || []);
+/** Jobs a tab loads at a time; "Show more" loads the next ones. */
+export const PAGE_SIZE = 10;
+
+async function getJson(url) {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(detail || `Failed to list jobs (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Jobs per tab (`/api/opportunities/counts/`: counted in Firestore, not listed) and the jobs with a letter in progress. */
+export function useOpportunityCounts() {
+  // The last counts show at once; `load` refreshes them in the background.
+  const [cached] = useState(() => readOpportunityCache("counts"));
+  const [data, setData] = useState(cached || { counts: {}, in_progress: [] });
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(cached !== null);
   const [error, setError] = useState(null);
@@ -753,17 +765,12 @@ export function useOpportunities() {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch("/api/opportunities/", { credentials: "include" });
-      if (!res.ok) {
-        const detail = await res.text();
-        throw new Error(detail || `Failed to list jobs (${res.status})`);
-      }
-      const data = await res.json();
-      const list = Array.isArray(data.opportunities) ? data.opportunities : [];
-      writeOpportunityCache(list);
-      setItems(list);
+      const body = await getJson("/api/opportunities/counts/");
+      const next = { counts: body.counts || {}, in_progress: Array.isArray(body.in_progress) ? body.in_progress : [] };
+      writeOpportunityCache("counts", next);
+      setData(next);
     } catch (e) {
-      setError(e?.message || "Failed to list jobs");
+      setError(e?.message || "Failed to count jobs");
     } finally {
       setLoading(false);
       setLoaded(true);
@@ -774,18 +781,87 @@ export function useOpportunities() {
     load();
   }, [load]);
 
-  const counts = useMemo(() => {
-    const out = {};
-    for (const t of TABS) out[t.key] = items.filter((o) => inTab(t, o)).length;
-    return out;
-  }, [items]);
+  const counts = useMemo(
+    () => Object.fromEntries(TABS.map((t) => [t.key, t.statuses.reduce((n, s) => n + (data.counts[s] || 0), 0)])),
+    [data]
+  );
+  return { counts, inProgress: data.in_progress, loading, loaded, error, load };
+}
 
-  return { items, setItems, loading, loaded, error, setError, load, counts };
+/** The newest jobs of tab `tabKey`, PAGE_SIZE at a time; `loadMore` appends the next page. */
+export function useOpportunityPage(tabKey) {
+  const cacheKey = `page:${tabKey}`;
+  const empty = { items: [], next: null };
+  const [page, setPage] = useState(() => readOpportunityCache(cacheKey) || empty);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  // The tab on screen: a reply for a tab the user already left is dropped.
+  const current = useRef(tabKey);
+
+  const fetchPage = useCallback(
+    async (after) => {
+      const tab = TABS.find((t) => t.key === tabKey) || TABS[0];
+      const query = new URLSearchParams({ status: tab.statuses.join(","), limit: String(PAGE_SIZE) });
+      if (after) query.set("after", after);
+      const body = await getJson(`/api/opportunities/?${query}`);
+      return { items: Array.isArray(body.opportunities) ? body.opportunities : [], next: body.next || null };
+    },
+    [tabKey]
+  );
+
+  const run = useCallback(
+    async (after, merge) => {
+      try {
+        setLoading(true);
+        setError(null);
+        const fetched = await fetchPage(after);
+        if (current.current !== tabKey) return;
+        setPage((prev) => {
+          const next = merge(prev, fetched);
+          writeOpportunityCache(cacheKey, next);
+          return next;
+        });
+      } catch (e) {
+        if (current.current === tabKey) setError(e?.message || "Failed to list jobs");
+      } finally {
+        if (current.current === tabKey) setLoading(false);
+      }
+    },
+    [fetchPage, tabKey, cacheKey]
+  );
+
+  // A refresh goes back to the first page; "Show more" appends the next one.
+  const load = useCallback(() => run(null, (_prev, fetched) => fetched), [run]);
+  const loadMore = useCallback(() => {
+    if (!page.next) return Promise.resolve();
+    return run(page.next, (prev, fetched) => {
+      const seen = new Set(prev.items.map((o) => o.id));
+      return { items: [...prev.items, ...fetched.items.filter((o) => !seen.has(o.id))], next: fetched.next };
+    });
+  }, [run, page.next]);
+
+  useEffect(() => {
+    current.current = tabKey;
+    setPage(readOpportunityCache(cacheKey) || empty);
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabKey]);
+
+  return { items: page.items, hasMore: Boolean(page.next), loading, error, setError, load, loadMore };
+}
+
+/** One job by id (a link to it), or null when it is gone or not the user's. */
+export async function fetchOpportunity(id) {
+  try {
+    const body = await getJson(`/api/opportunities/${encodeURIComponent(id)}/`);
+    return body.opportunity || null;
+  } catch {
+    return null;
+  }
 }
 
 /** The stage a job list opens on: the highlighted job's, else the first with work in it. */
-export function defaultStage(items, counts, highlightId = null) {
-  const highlighted = highlightId && items.find((o) => o.id === highlightId);
+export function defaultStage(counts, highlighted = null) {
   if (highlighted) return tabForStatus(highlighted.status, highlighted);
   return (TABS.find((t) => !["applied", "skipped", "archived"].includes(t.key) && counts[t.key] > 0) || TABS[0]).key;
 }
@@ -855,17 +931,21 @@ export function AddJobForm({ onAdded = null }) {
  * `onOpened(sessionState, sessionId, opportunity, resumed)` runs once a job's letter is the session.
  */
 export default function OpportunitiesPage({ onOpened = null, highlightId = null, stage = undefined, onHome = null }) {
-  const { items, loading, error, setError, load, counts } = useOpportunities();
+  const jobCounts = useOpportunityCounts();
+  const { counts } = jobCounts;
   const [notice, setNotice] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [tab, setTab] = useState(null);
   const singleStage = stage !== undefined && stage !== null;
+  const activeTab = singleStage ? stage : tab || defaultStage(counts);
 
-  const activeTab = useMemo(() => {
-    if (singleStage) return stage;
-    if (tab) return tab;
-    return defaultStage(items, counts, highlightId);
-  }, [singleStage, stage, tab, highlightId, items, counts]);
+  const page = useOpportunityPage(activeTab);
+  const { items, setError } = page;
+  const loading = jobCounts.loading || page.loading;
+  const error = page.error || jobCounts.error;
+  const { load: loadCounts } = jobCounts;
+  const { load: loadPage } = page;
+  const load = useCallback(() => Promise.all([loadCounts(), loadPage()]), [loadCounts, loadPage]);
 
   const activeTabDef = TABS.find((t) => t.key === activeTab);
   const visible = activeTabDef ? items.filter((o) => inTab(activeTabDef, o)) : [];
@@ -873,7 +953,7 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
   if (activeTab === "proposed") visible.sort((a, b) => proposedRank(a) - proposedRank(b));
   const stageLabel = TABS.find((t) => t.key === activeTab)?.label || "Jobs";
 
-  // Every vendor error on the page in one banner with a counter — not one notification per error.
+  // Every vendor error on the page (this tab's loaded jobs) in one banner with a counter — not one notification per error.
   // Settled jobs (applied, skipped, archived) keep their errors on the card but not in the banner.
   const vendorErrors = useMemo(() => {
     let count = 0;
@@ -1046,6 +1126,12 @@ export default function OpportunitiesPage({ onOpened = null, highlightId = null,
         : visible.map((opp) => (
             <OpportunityCard key={opp.id} opp={opp} highlighted={opp.id === highlightId} busy={busyId === opp.id} onAction={onAction} />
           ))}
+
+      {page.hasMore && (
+        <button type="button" onClick={page.loadMore} disabled={loading} style={{ ...buttonStyle(false, loading), marginBottom: 12 }}>
+          Show more
+        </button>
+      )}
 
       {(!singleStage || activeTab === "proposed" || activeTab === "waiting") && <AddJobForm onAdded={load} />}
     </div>

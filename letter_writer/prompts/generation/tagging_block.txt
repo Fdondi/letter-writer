@@ -1,0 +1,4 @@
+Tag the paragraph(s) with these JSON fields:
+- "stage": one of {{stages}}. INTRO opens the letter (greeting/hook), YOU_ARE_GREAT praises the company, I_AM_GREAT presents the applicant's strengths, WE_ARE_GREAT_TOGETHER is the fit/value proposition, CALL_TO_ACTION asks for the next step, OUTRO closes (sign-off).
+- "companies": names of the applicant's past employers mentioned in this paragraph, from: {{companies}}. Use the exact spelling from that list; empty array when none is mentioned. Do not list the target company.
+- "competences": key competences from this list that this paragraph addresses: {{competences}}. Use the exact strings from that list; empty array when none is addressed.

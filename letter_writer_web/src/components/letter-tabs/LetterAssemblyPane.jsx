@@ -4,6 +4,8 @@ import { v4 as uuidv4 } from "uuid";
 import Paragraph from "../Paragraph";
 import LanguageSelector from "../LanguageSelector";
 import { ItemTypes } from "../../constants";
+import { stageLabel } from "../../constants/letterStages";
+import { analyzeParagraphs, warningText } from "../../utils/letterWarnings";
 import { normalizeForMatch } from "../../utils/textMatch";
 import { translateText } from "../../utils/translate";
 import { vendorLabel } from "../../utils/vendorLabels";
@@ -350,6 +352,13 @@ export default function LetterAssemblyPane({
     [finalAssemblyText]
   );
 
+  // Duplicate mentions in the assembled letter: a company mentioned twice, or a key
+  // competence addressed in more than one paragraph. Never-mentioned is not a warning.
+  const assemblyWarnings = React.useMemo(
+    () => analyzeParagraphs(finalParagraphs, requirements).warnings,
+    [finalParagraphs, requirements]
+  );
+
   useEffect(() => {
     onAssemblyTextChange?.({
       text: finalAssemblyText,
@@ -548,6 +557,25 @@ export default function LetterAssemblyPane({
           />
         </div>
       </div>
+      {assemblyWarnings.length > 0 && (
+        <div
+          data-testid="assembly-warnings"
+          style={{
+            margin: "8px 8px 0",
+            padding: "6px 10px",
+            border: "1px solid var(--warning-border, #d97706)",
+            background: "var(--warning-bg, #fffbeb)",
+            color: "var(--text-color)",
+            borderRadius: 4,
+            fontSize: 12,
+            flexShrink: 0,
+          }}
+        >
+          {assemblyWarnings.map((w, i) => (
+            <div key={`${w.type}-${w.key}-${i}`}>Warning: {warningText(w)}</div>
+          ))}
+        </div>
+      )}
       {inputQuestions.length > 0 && (
         <details
           data-testid="input-questions"
@@ -632,9 +660,30 @@ export default function LetterAssemblyPane({
                 ? vendorColors[paragraphVendor] || "var(--header-bg)"
                 : "var(--bg-color)";
               const tState = translationStates[p.id] || { viewLanguage: "source", translations: {} };
+              // One row per section: a divider when the stage changes between paragraphs.
+              // Paragraphs can still be dragged to a different row (order is free).
+              const prevStage = idx > 0 ? finalParagraphs[idx - 1]?.stage : null;
+              const showStageRow = Boolean(p.stage) && p.stage !== prevStage;
 
               return (
                 <div key={p.id || `paragraph-${idx}`}>
+                  {showStageRow && (
+                    <div
+                      data-testid="stage-row"
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                        letterSpacing: 0.4,
+                        color: "var(--secondary-text-color)",
+                        borderBottom: "1px solid var(--border-color)",
+                        paddingBottom: 2,
+                        margin: "6px 0 2px",
+                      }}
+                    >
+                      {stageLabel(p.stage)}
+                    </div>
+                  )}
                   <div data-paragraph-index={idx}>
                     <Paragraph
                       paragraph={p}

@@ -71,10 +71,19 @@ def test_format_regenerate_feedback_combines_user_and_ai_notes():
 def test_regenerate_paragraph_marks_target_and_strips_markers():
     client = _Client(">>>\nNew middle.\n<<<")
     out = regenerate_paragraph(["A.", "B.", "C."], 1, "", "CV", [], "", "Job", client)
-    assert out == "New middle."
+    assert out["text"] == "New middle." and out["stage"] is None
+    assert out["companies"] == [] and out["competences"] == []
     user = client.calls[0]["user"][0]
     assert "A.\n\n>>>\nB.\n<<<\n\nC." in user
     assert "(none given" in user
+
+
+def test_regenerate_paragraph_parses_tagged_json():
+    reply = '{"paragraph": {"text": "New middle.", "stage": "I am great", "companies": ["firebolt"], "competences": ["Python", "python"]}}'
+    client = _Client(reply)
+    out = regenerate_paragraph(["A.", "B.", "C."], 1, "", "CV", [], "", "Job", client, key_competences=["Python"])
+    assert out == {"stage": "I_AM_GREAT", "text": "New middle.", "companies": ["Firebolt"], "competences": ["Python"]}
+    assert "I_AM_GREAT" in client.calls[0]["system"] and "Python" in client.calls[0]["system"]
 
 
 def test_regenerate_paragraph_rejects_bad_index():
@@ -83,8 +92,13 @@ def test_regenerate_paragraph_rejects_bad_index():
 
 
 def test_parse_paragraph_continue_output():
-    assert parse_paragraph_continue_output('{"paragraph": " Next. ", "letter_complete": true}') == ("Next.", True)
-    assert parse_paragraph_continue_output("Plain prose reply.") == ("Plain prose reply.", False)
+    tagged = parse_paragraph_continue_output(
+        '{"paragraph": {"text": " Next. ", "stage": "outro", "companies": ["Google"], "competences": []}, "letter_complete": true}'
+    )
+    assert tagged == {"stage": "OUTRO", "text": "Next.", "companies": ["Google"], "competences": [], "letter_complete": True}
+    legacy = parse_paragraph_continue_output('{"paragraph": " Next. ", "letter_complete": true}')
+    assert legacy["text"] == "Next." and legacy["letter_complete"] is True and legacy["stage"] is None
+    assert parse_paragraph_continue_output("Plain prose reply.")["text"] == "Plain prose reply."
     with pytest.raises(ValueError):
         parse_paragraph_continue_output('{"paragraph": ""}')
 
@@ -160,6 +174,44 @@ def test_draft_letter_for_paragraphs_end_to_end(monkeypatch, tmp_path):
     assert call["role"] == ModelRole.PARAGRAPH
     assert "APPROVED STRATEGIC PLAN" not in call["system"]
     assert "Example letter." in call["system_cache_prefix"] and "Report" in call["system_cache_prefix"]
+
+
+def test_draft_letter_for_paragraphs_structured_tags(monkeypatch, tmp_path):
+    from letter_writer.clients.base import ModelVendor
+
+    monkeypatch.chdir(tmp_path)
+    reply = (
+        '{"paragraphs": ['
+        '{"stage": "INTRO", "text": "Dear Acme,", "companies": [], "competences": []},'
+        '{"stage": "I_AM_GREAT", "text": "At Google I shipped X.", "companies": ["google"], "competences": ["Python", "python"]}'
+        '], "known_weaknesses": []}'
+    )
+    client = _CostClient([reply])
+    svc = _patch_service(monkeypatch, client)
+    out = svc.draft_letter_for_paragraphs(session_id="s1", vendor=ModelVendor.OPENAI, user_id=None, company_report_override="Report")
+    assert [p["text"] for p in out["paragraphs"]] == ["Dear Acme,", "At Google I shipped X."]
+    assert out["paragraphs"][0]["stage"] == "INTRO" and out["paragraphs"][0]["companies"] == []
+    assert out["paragraphs"][1]["stage"] == "I_AM_GREAT"
+    assert out["paragraphs"][1]["companies"] == ["Google"]
+    assert out["paragraphs"][1]["competences"] == ["Python"]
+    assert out["letter"] == "Dear Acme,\n\nAt Google I shipped X."
+    # The tagging block (stages + known company names) is part of the system prompt.
+    assert "WE_ARE_GREAT_TOGETHER" in client.calls[0]["system"]
+    assert "Randstad" in client.calls[0]["system"]
+
+
+def test_resolve_draft_inputs_reads_key_competences_from_metadata():
+    from letter_writer.clients.base import ModelVendor
+    from letter_writer.phased_service import VendorPhaseState, resolve_draft_inputs
+
+    session = _FakeSession()
+    session.metadata = {"common": {"requirements": ["Python", " German "], "competences": {"Go": {"need": "must"}}}}
+    inp = resolve_draft_inputs(session, VendorPhaseState(), ModelVendor.OPENAI, None)
+    assert inp.key_competences == ["Python", "German"]
+
+    session.metadata = {"common": {"competences": {"Go": {"need": "must"}, "Rust": {}}}}
+    inp = resolve_draft_inputs(session, VendorPhaseState(), ModelVendor.OPENAI, None)
+    assert sorted(inp.key_competences) == ["Go", "Rust"]
 
 
 def test_continue_and_focused_feedback_end_to_end(monkeypatch, tmp_path):

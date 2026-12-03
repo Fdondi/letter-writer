@@ -56,6 +56,10 @@ function newParagraph(text, extra = {}) {
     feedback: {},
     feedbackPending: [...PARAGRAPH_FEEDBACK_TOPICS],
     feedbackErrors: {},
+    // LLM tags (see letter_writer/letter_tagging.py): letter stage + mentioned companies/competences.
+    stage: null,
+    companies: [],
+    competences: [],
     ...extra,
   };
 }
@@ -94,6 +98,14 @@ export function newContinuationDraft(vendor, letterSoFar, instructions = "") {
   };
 }
 
+function tagsOf(p) {
+  return {
+    stage: p?.stage ?? null,
+    companies: Array.isArray(p?.companies) ? p.companies : [],
+    competences: Array.isArray(p?.competences) ? p.competences : [],
+  };
+}
+
 export function letterDraftReady(draft, data) {
   return {
     ...draft,
@@ -101,7 +113,7 @@ export function letterDraftReady(draft, data) {
     model: data.model || "",
     letter: data.letter || "",
     knownWeaknesses: data.known_weaknesses || [],
-    paragraphs: (data.paragraphs || []).map((p) => newParagraph(p.text, { id: p.id })),
+    paragraphs: (data.paragraphs || []).map((p) => newParagraph(p.text, { id: p.id, ...tagsOf(p) })),
     cost: (draft.cost || 0) + (data.cost || 0),
   };
 }
@@ -112,7 +124,7 @@ export function continuationDraftReady(draft, data) {
     status: "ready",
     model: data.model || "",
     letterComplete: Boolean(data.letter_complete),
-    paragraphs: [newParagraph(data.paragraph?.text || "", { id: data.paragraph?.id })],
+    paragraphs: [newParagraph(data.paragraph?.text || "", { id: data.paragraph?.id, ...tagsOf(data.paragraph) })],
     cost: (draft.cost || 0) + (data.cost || 0),
   };
 }
@@ -315,6 +327,9 @@ export function buildParagraphHistory(state, events, finalParagraphs) {
         parent_id: p.parentId || null,
         text: p.text,
         status: p.status,
+        stage: p.stage ?? null,
+        companies: p.companies || [],
+        competences: p.competences || [],
         vendor: p.vendor || d.vendor,
         model: p.model || d.model || "",
         user_feedback: p.userFeedback || "",
@@ -327,6 +342,9 @@ export function buildParagraphHistory(state, events, finalParagraphs) {
       source_paragraph_id: p.sourceId || null,
       source_draft_id: findDraftIdForParagraph(state, p.sourceId),
       vendor: p.vendor || null,
+      stage: p.stage ?? null,
+      companies: p.companies || [],
+      competences: p.competences || [],
       original_text: p.originalText ?? "",
       text: p.text || "",
     })),

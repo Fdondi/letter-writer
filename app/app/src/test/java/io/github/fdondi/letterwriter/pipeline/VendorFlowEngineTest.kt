@@ -310,7 +310,7 @@ class VendorFlowEngineTest {
     fun desktopDraftsOpenAndARewriteOfClaudeCodeUsesAStandIn() = runBlocking<Unit> {
         val llm = ScriptedLlm()
         val g = graph(llm).signIn()
-        val ready = g.opportunities.observe(sub).first().single { it.status == OpportunityStatus.READY }
+        val ready = g.opportunities.observe(sub, setOf(OpportunityStatus.READY), 50).first().single { it.status == OpportunityStatus.READY }
 
         val opened = g.flow.openOpportunity(ready)
         assertEquals(ready.id, opened.opportunityId)
@@ -339,7 +339,7 @@ class VendorFlowEngineTest {
     fun aDesktopParagraphIsRedraftedNowThroughTheApi() = runBlocking<Unit> {
         val llm = ScriptedLlm()
         val g = graph(llm).signIn()
-        val ready = g.opportunities.observe(sub).first().single { it.status == OpportunityStatus.READY }
+        val ready = g.opportunities.observe(sub, setOf(OpportunityStatus.READY), 50).first().single { it.status == OpportunityStatus.READY }
         g.flow.openOpportunity(ready)
         val w = g.workSessions.current()!!.vendorWork("claude_code")
         val view = ParagraphReview.of(w)
@@ -388,7 +388,7 @@ class VendorFlowEngineTest {
     @Test
     fun eachPipelineJobKeepsItsOwnLetterAndTheNewLetterIsNeverTouched() = runBlocking<Unit> {
         val g = graph(ScriptedLlm()).signIn()
-        val ready = g.opportunities.observe(sub).first().single { it.status == OpportunityStatus.READY }
+        val ready = g.opportunities.observe(sub, setOf(OpportunityStatus.READY), 50).first().single { it.status == OpportunityStatus.READY }
         g.liveSessions.update { WorkSession(intake = JobIntake(jobText = "Live posting")) }
         val other = Opportunity("other-job", buildJsonObject { put("status", "ready"); put("title", "Other") })
         g.batchStash.save(WorkSession(intake = JobIntake(jobText = "Other posting"), opportunityId = other.id))

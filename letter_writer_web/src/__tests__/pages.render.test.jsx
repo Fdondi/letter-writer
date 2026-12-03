@@ -119,6 +119,9 @@ function installFetchMock({ authenticated = true, slot = "live" } = {}) {
     if (String(url).includes("/api/documents/")) {
       return jsonResponse({ documents: [] });
     }
+    if (String(url).includes("/api/opportunities/counts/")) {
+      return jsonResponse({ counts: { ready: 1 }, in_progress: [] });
+    }
     if (String(url).includes("/api/opportunities/")) {
       return jsonResponse({
         opportunities: [

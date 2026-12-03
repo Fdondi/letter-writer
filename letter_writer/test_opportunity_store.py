@@ -258,6 +258,24 @@ def test_list_for_user_filters_and_sorts(opportunity_store):
     assert [i["id"] for i in store.list_for_user(USER, [PROPOSED])] == [b]
 
 
+def test_page_for_user_pages_newest_first_and_counts_by_status(opportunity_store):
+    store = opportunity_store
+    ids = [store.upsert_proposed(USER, url=f"https://example.com/{n}")[0] for n in range(5)]
+    store.upsert_proposed("other-user", url="https://example.com/x")
+    store.set_status(ids[0], SKIPPED)
+    newest_first = list(reversed(ids[1:]))  # ids[0] was skipped, so it is out of PROPOSED
+
+    first, after = store.page_for_user(USER, [PROPOSED], 3)
+    assert [i["id"] for i in first] == newest_first[:3] and after == newest_first[2]
+    rest, last = store.page_for_user(USER, [PROPOSED], 3, after)
+    assert [i["id"] for i in rest] == newest_first[3:] and last is None
+    both, _ = store.page_for_user(USER, [PROPOSED, SKIPPED], 10)
+    assert [i["id"] for i in both][0] == ids[0]  # just changed: the newest
+
+    counts = store.count_by_status(USER)
+    assert counts[PROPOSED] == 4 and counts[SKIPPED] == 1 and sum(counts.values()) == 5
+
+
 def test_rated_and_archived_lifecycle(opportunity_store):
     store = opportunity_store
     opp_id, _, _ = store.capture(USER, url=JOB_URL, text="text", via="extension")

@@ -1,8 +1,10 @@
 package io.github.fdondi.letterwriter.data
 
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -49,8 +51,17 @@ data class CaptureOutcome(val id: String, val status: OpportunityStatus, val mes
  * writes drafts (`state/session`). Tests use an in-memory one.
  */
 interface OpportunityStore {
-    /** The user's opportunities, most recently changed first. Emits again whenever one changes. */
-    fun observe(sub: String): Flow<List<Opportunity>>
+    /**
+     * The user's newest [limit] jobs in [statuses], most recently changed first. Emits again whenever
+     * one changes. A status this build doesn't know ([OpportunityStatus.UNKNOWN]) can't be queried.
+     */
+    fun observe(sub: String, statuses: Set<OpportunityStatus>, limit: Long): Flow<List<Opportunity>>
+
+    /**
+     * How many of the user's jobs are in [statuses] (counted in Firestore, not read one by one);
+     * [pendingOnly] counts only those still waiting on a vendor's letter (`vendors_pending` not empty).
+     */
+    suspend fun count(sub: String, statuses: Set<OpportunityStatus>, pendingOnly: Boolean = false): Long
 
     suspend fun get(sub: String, id: String): Opportunity?
 
@@ -263,8 +274,19 @@ object OpportunityRules {
 class FirestoreOpportunityStore(private val db: () -> FirebaseFirestore) : OpportunityStore {
     private fun collection(): CollectionReference = db().collection("opportunities")
 
-    override fun observe(sub: String): Flow<List<Opportunity>> = callbackFlow {
-        val registration = collection().whereEqualTo("user_id", sub).addSnapshotListener { snap, error ->
+    /** Jobs of [sub] in [statuses]; needs the indexes in firebase/firestore.indexes.json once ordered or filtered further. */
+    private fun inStatuses(sub: String, statuses: Set<OpportunityStatus>): Query =
+        collection().whereEqualTo("user_id", sub).whereIn("status", statuses.map { it.key }.filter { it.isNotEmpty() })
+
+    override suspend fun count(sub: String, statuses: Set<OpportunityStatus>, pendingOnly: Boolean): Long {
+        var query = inStatuses(sub, statuses)
+        if (pendingOnly) query = query.whereNotEqualTo("vendors_pending", emptyList<String>())
+        return query.count().get(AggregateSource.SERVER).await().count
+    }
+
+    override fun observe(sub: String, statuses: Set<OpportunityStatus>, limit: Long): Flow<List<Opportunity>> = callbackFlow {
+        val query = inStatuses(sub, statuses).orderBy("updated_at", Query.Direction.DESCENDING).limit(limit)
+        val registration = query.addSnapshotListener { snap, error ->
             if (error != null) {
                 close(error)
                 return@addSnapshotListener

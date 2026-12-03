@@ -40,9 +40,14 @@ class DemoDataTest {
     fun demoJobsCoverEveryTabAndTheReadyOneOpensAsDrafts() = runTest {
         val (jobs, sessions) = DemoData.jobs(read)
         val store = InMemoryOpportunityStore(jobs, sessions)
-        val listed = store.observe(sub).first()
+        val all = OpportunityStatus.entries.toSet()
+        val listed = store.observe(sub, all, 50).first()
+        assertEquals(2, store.observe(sub, all, 2).first().size)
+        assertEquals(listed.size.toLong(), store.count(sub, all))
+        assertEquals(1L, store.count(sub, setOf(OpportunityStatus.READY)))
+        assertEquals(listed.count { it.status == OpportunityStatus.READY && it.vendorsPending.isNotEmpty() }.toLong(), store.count(sub, setOf(OpportunityStatus.READY), pendingOnly = true))
         assertEquals(
-            setOf("proposed", "approved", "captured", "failed", "ready", "skipped", "done", "applied"),
+            setOf("proposed", "approved", "captured", "rated", "failed", "ready", "skipped", "done", "applied", "archived"),
             listed.map { it.status.key }.toSet(),
         )
         val ready = listed.single { it.status == OpportunityStatus.READY }
@@ -57,7 +62,8 @@ class DemoDataTest {
         assertEquals("received", listed.single { it.status == OpportunityStatus.DONE }.outcomeLine)
         assertTrue(listed.single { it.status == OpportunityStatus.PROPOSED }.historyNote.startsWith("[FAKE] You applied"))
         // Nobody else sees the demo account's jobs.
-        assertEquals(emptyList<Any>(), store.observe("someone-else").first())
+        assertEquals(emptyList<Any>(), store.observe("someone-else", all, 50).first())
+        assertEquals(0L, store.count("someone-else", all))
     }
 
     @Test
